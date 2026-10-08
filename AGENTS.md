@@ -3,7 +3,7 @@
 Instructions for any AI agent working in this repository.
 
 ## Project
-- `orders-api`: a small Node.js 20 HTTP API (no dependencies). Code in `src/`, tests in `test/`.
+- `orders-api`: a small Node.js 24 HTTP API (no dependencies). Code in `src/`, tests in `test/`.
 - Public contract: `contracts/orders-v1.openapi.yaml`. Architecture decisions: `docs/adr/`.
 
 ## Commands

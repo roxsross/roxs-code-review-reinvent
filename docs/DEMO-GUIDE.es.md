@@ -4,9 +4,9 @@ Duración objetivo del video: **~3 minutos**. Se graba sin audio y se narra en v
 
 ## Antes de grabar (una sola vez)
 
-1. Repo creado en GitHub con este código en `main`.
+1. Repo creado en GitHub con este código en `master`.
 2. Secret `KIRO_API_KEY` cargado (ver README → Setup).
-3. Branch protection en `main` con los checks `CI / test` y `Kiro AI review / Kiro review (read-only)`.
+3. Branch protection en `master` con los checks `CI / test` y `Kiro AI review / Kiro review (read-only)`.
 4. Una corrida de prueba completa: `./scripts/open-demo-pr.sh`, esperar el comentario, revisar que aparezcan los hallazgos, y `./scripts/reset-demo.sh`.
 5. Navegador limpio: zoom al 125%, modo oscuro, sin pestañas extra, sin notificaciones.
 
@@ -42,6 +42,6 @@ Los tests pasan igual: ese es el punto. **El pipeline verde no valida decisiones
 
 Desde Kiro (IDE o CLI), con el branch del PR abierto:
 
-> Run the pr-review workflow for this branch against main, run id demo-01
+> Run the pr-review workflow for this branch against master, run id demo-01
 
 Mostrá `.kiro/workflow-runs/demo-01/code-review.json` con el campo `found_by: ["a","b"]`. Valida antes que los `modelId` estén disponibles en tu cuenta.

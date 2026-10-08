@@ -15,7 +15,7 @@ BRANCH="${1:-feature/order-totals-refactor}"
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
 
-git checkout main
+git checkout master
 git pull --ff-only
 git checkout -B "$BRANCH"
 
@@ -31,7 +31,7 @@ git commit -m "refactor: clearer order totals for invoice service"
 git push -u origin "$BRANCH" --force-with-lease
 
 gh pr create \
-  --base main \
+  --base master \
   --head "$BRANCH" \
   --title "refactor: clearer order totals for invoice service" \
   --body-file demo/pr-body.md

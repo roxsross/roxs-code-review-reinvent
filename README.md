@@ -35,7 +35,7 @@ flowchart LR
 
 | Path | What it is |
 | --- | --- |
-| `src/`, `test/` | `orders-api`: a tiny Node.js 20 API with no dependencies |
+| `src/`, `test/` | `orders-api`: a tiny Node.js 24 API with no dependencies |
 | `contracts/orders-v1.openapi.yaml` | Public v1 contract |
 | `docs/adr/` | Architecture decisions the reviewer must respect |
 | `infra/iam/` | IAM policy for the service (high risk) |
@@ -52,12 +52,12 @@ flowchart LR
 
 ## Setup
 
-1. **Create the repo** on GitHub and push this code to `main`.
+1. **Create the repo** on GitHub and push this code to `master`.
 2. **Create a Kiro API key** for headless mode. Follow [kiro.dev/docs/cli/headless](https://kiro.dev/docs/cli/headless/).
 3. **Add the secret**: *Settings → Secrets and variables → Actions → New repository secret*
    - Name: `KIRO_API_KEY`
    - Value: your key
-4. **Protect `main`**: *Settings → Branches → Add rule*
+4. **Protect `master`**: *Settings → Branches → Add rule*
    - Require a pull request before merging, with 1 approval.
    - Require review from Code Owners.
    - Require status checks: `CI / test` and `Kiro AI review / Kiro review (read-only)`.
@@ -90,7 +90,7 @@ Reset and run again:
 
 `.kiro/workflows/pr-review.yaml` runs two independent reviewers in parallel, on two different models, and an aggregator that ranks issues found by both reviewers first. Run it from Kiro (IDE, CLI or Web), in the chat:
 
-> Run the pr-review workflow for this branch against main, run id demo-01
+> Run the pr-review workflow for this branch against master, run id demo-01
 
 Model availability depends on your account. Validate each `modelId` before you run it. Docs: [kiro.dev/docs/workflows](https://kiro.dev/docs/workflows/).
 

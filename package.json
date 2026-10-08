@@ -4,7 +4,7 @@
   "description": "Demo repo: AI code review with Kiro CLI (headless) in GitHub Actions. COM331 · AI Writes the Code. Who Reviews the Reviewer?",
   "type": "module",
   "main": "src/server.js",
-  "engines": { "node": ">=20" },
+  "engines": { "node": ">=24" },
   "scripts": {
     "start": "node src/server.js",
     "test": "node --test test/*.test.js",

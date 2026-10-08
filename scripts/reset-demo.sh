@@ -3,6 +3,6 @@
 set -euo pipefail
 BRANCH="${1:-feature/order-totals-refactor}"
 gh pr close "$BRANCH" --delete-branch || true
-git checkout main
+git checkout master
 git branch -D "$BRANCH" 2>/dev/null || true
 echo "Demo reset. Run scripts/open-demo-pr.sh to start again."

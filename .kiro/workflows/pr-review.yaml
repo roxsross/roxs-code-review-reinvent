@@ -1,6 +1,6 @@
 # Two independent reviewers on two different models + one aggregator.
 # Run it from Kiro (IDE, CLI or Web) in the parent chat, for example:
-#   "Run the pr-review workflow for this branch against main, run id demo-01"
+#   "Run the pr-review workflow for this branch against master, run id demo-01"
 #
 # Notes
 # - Read-only by instruction: a workflow does not make an agent read-only by itself.
