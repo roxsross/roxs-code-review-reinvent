@@ -1,0 +1,14 @@
+{
+  "name": "kiro-review-demo",
+  "version": "1.0.0",
+  "description": "Demo repo: AI code review with Kiro CLI (headless) in GitHub Actions. COM331 · AI Writes the Code. Who Reviews the Reviewer?",
+  "type": "module",
+  "main": "src/server.js",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test test/*.test.js",
+    "lint": "node --check src/server.js && node --check src/orders.js && node --check src/config.js"
+  },
+  "license": "MIT"
+}

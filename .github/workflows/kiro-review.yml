@@ -1,0 +1,149 @@
+# Kiro AI review — headless Kiro CLI in GitHub Actions.
+# Docs: https://kiro.dev/docs/cli/headless/
+#
+# Security model
+# - Trigger: pull_request (NOT pull_request_target). PR code runs without write access to the repo.
+# - Fork PRs do not receive secrets, so this job is skipped for forks.
+# - Kiro runs with --trust-tools=read,grep: it can read and search, it cannot write or run commands.
+# - The job token can only read contents and write PR comments.
+# - The result is evidence on the PR. A person makes the merge decision.
+
+name: Kiro AI review
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: kiro-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    name: Kiro review (read-only)
+    if: >-
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout (full history for the diff)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Kiro CLI
+        run: |
+          curl -fsSL https://cli.kiro.dev/install | bash
+          # The installer puts the binary in ~/.local/bin; make it available to next steps.
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Check Kiro CLI
+        run: kiro-cli --version
+
+      - name: Collect diff and risk tier
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          mkdir -p .kiro-review
+          git diff --unified=5 "$BASE_SHA"..."$HEAD_SHA" > .kiro-review/pr.diff
+          git diff --name-only "$BASE_SHA"..."$HEAD_SHA" > .kiro-review/changed-files.txt
+
+          # Risk tier by path (same rule as the talk: Low / Medium / High).
+          if grep -qE '^(infra/|contracts/|\.github/|\.kiro/)' .kiro-review/changed-files.txt; then
+            TIER=HIGH
+          elif grep -qE '^src/' .kiro-review/changed-files.txt; then
+            TIER=MEDIUM
+          else
+            TIER=LOW
+          fi
+          echo "$TIER" > .kiro-review/risk-tier.txt
+          echo "RISK_TIER=$TIER" >> "$GITHUB_ENV"
+
+          echo "Changed files:"; cat .kiro-review/changed-files.txt
+          echo "Risk tier: $TIER"
+          echo "Diff lines: $(wc -l < .kiro-review/pr.diff)"
+
+      - name: Guard — reviewer config changed in this PR
+        # If a PR changes the reviewer's own rules, the reviewer would review itself with new rules.
+        run: |
+          if grep -qE '^(\.kiro/|\.github/kiro/|\.github/workflows/kiro-review\.yml)' .kiro-review/changed-files.txt; then
+            echo "REVIEWER_CONFIG_CHANGED=true" >> "$GITHUB_ENV"
+            echo "::warning::This PR changes the reviewer configuration. A platform owner must review it (CODEOWNERS)."
+          fi
+
+      - name: Run Kiro review (headless, read-only)
+        env:
+          KIRO_API_KEY: ${{ secrets.KIRO_API_KEY }}
+        run: |
+          set -o pipefail
+          if [ -z "$KIRO_API_KEY" ]; then
+            echo "::error::KIRO_API_KEY secret is not set. See README > Setup."
+            exit 1
+          fi
+          kiro-cli chat --no-interactive --trust-tools=read,grep \
+            "$(cat .github/kiro/review-prompt.md)" \
+            | tee .kiro-review/raw.md
+          # Remove terminal color codes, keep the report.
+          sed -r 's/\x1B\[[0-9;]*[A-Za-z]//g' .kiro-review/raw.md > .kiro-review/review.md
+
+      - name: Read verdict
+        id: verdict
+        run: |
+          VERDICT=$(grep -oE 'VERDICT: (BLOCK|REQUEST_CHANGES|COMMENT)' .kiro-review/review.md | tail -1 | cut -d' ' -f2)
+          VERDICT=${VERDICT:-UNKNOWN}
+          echo "value=$VERDICT" >> "$GITHUB_OUTPUT"
+          echo "Verdict: $VERDICT"
+
+      - name: Post review comment on the PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          VERDICT: ${{ steps.verdict.outputs.value }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          case "$VERDICT" in
+            BLOCK) BADGE="🔴 BLOCK" ;;
+            REQUEST_CHANGES) BADGE="🟠 REQUEST CHANGES" ;;
+            COMMENT) BADGE="🟢 COMMENT" ;;
+            *) BADGE="⚪ UNKNOWN (check the run log)" ;;
+          esac
+          {
+            echo "## 🤖 Kiro review · $BADGE"
+            echo
+            echo "**Risk tier:** \`$RISK_TIER\` · **Mode:** headless, read-only (\`read\`, \`grep\`)"
+            if [ "${REVIEWER_CONFIG_CHANGED:-false}" = "true" ]; then
+              echo
+              echo "> ⚠️ This PR changes the reviewer configuration. A platform owner must review it."
+            fi
+            echo
+            cat .kiro-review/review.md
+            echo
+            echo "---"
+            echo "_This is evidence, not an approval. A person makes the merge decision. · [Run log]($RUN_URL)_"
+          } > .kiro-review/comment.md
+
+          # Update the last bot comment if it exists, otherwise create a new one.
+          gh pr comment "$PR_NUMBER" --body-file .kiro-review/comment.md --edit-last \
+            || gh pr comment "$PR_NUMBER" --body-file .kiro-review/comment.md
+
+      - name: Upload review artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kiro-review-pr-${{ github.event.pull_request.number }}
+          path: .kiro-review/
+          retention-days: 14
+
+      - name: Gate on BLOCK
+        # A failing check makes the risk visible. With branch protection, a person must decide.
+        if: steps.verdict.outputs.value == 'BLOCK'
+        run: |
+          echo "::error::Kiro found BLOCKER findings. See the PR comment. A person must review before merge."
+          exit 1

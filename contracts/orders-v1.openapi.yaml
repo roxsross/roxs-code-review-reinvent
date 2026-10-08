@@ -1,0 +1,33 @@
+openapi: 3.0.3
+info:
+  title: Orders API
+  version: 1.0.0
+  description: Public v1 contract. Breaking changes require a new version (see docs/adr/0001-api-versioning.md).
+paths:
+  /v1/orders/{id}:
+    get:
+      summary: Get an order with its totals
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Order found
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OrderV1" }
+        "404":
+          description: Order not found
+components:
+  schemas:
+    OrderV1:
+      type: object
+      required: [id, customer, subtotal, tax, total]
+      properties:
+        id: { type: string }
+        customer: { type: string }
+        subtotal: { type: number, description: "Rounded to 2 decimals" }
+        tax: { type: number, description: "Rounded to 2 decimals" }
+        total: { type: number, description: "Rounded to 2 decimals. Used by billing and mobile clients." }

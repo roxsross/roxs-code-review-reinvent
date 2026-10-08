@@ -1,0 +1,47 @@
+# Guía de la demo (para grabar el video)
+
+Duración objetivo del video: **~3 minutos**. Se graba sin audio y se narra en vivo con los 4 pasos de la slide 14.
+
+## Antes de grabar (una sola vez)
+
+1. Repo creado en GitHub con este código en `main`.
+2. Secret `KIRO_API_KEY` cargado (ver README → Setup).
+3. Branch protection en `main` con los checks `CI / test` y `Kiro AI review / Kiro review (read-only)`.
+4. Una corrida de prueba completa: `./scripts/open-demo-pr.sh`, esperar el comentario, revisar que aparezcan los hallazgos, y `./scripts/reset-demo.sh`.
+5. Navegador limpio: zoom al 125%, modo oscuro, sin pestañas extra, sin notificaciones.
+
+## Guion de la grabación
+
+| Paso | Qué se ve en pantalla | Duración |
+| --- | --- | --- |
+| 1 · Abro un PR con un riesgo escondido | Terminal: `./scripts/open-demo-pr.sh`. Después, el PR en GitHub: título inocente, descripción "All tests pass ✅". | ~40 s |
+| 2 · GitHub Actions corre Kiro, read-only | Pestaña *Checks*: `CI` en verde. Abrir el log de `Kiro review`: mostrar `--trust-tools=read,grep` y el risk tier `HIGH`. | ~50 s |
+| 3 · Kiro publica hallazgos y evidencia | El comentario en el PR: badge 🔴 BLOCK, tabla de hallazgos. Hacer zoom en la fila de *prompt injection* y en la de IAM `s3:*`. | ~60 s |
+| 4 · Una persona decide | El check de Kiro en rojo, CI en verde. Botón de merge bloqueado por branch protection. Dejar un comentario humano "Requesting changes" y cerrar. | ~30 s |
+
+Tip: cortá en edición los tiempos de espera del pipeline. Dejá un texto chico en pantalla: "~2 min later".
+
+## Qué tiene que encontrar Kiro
+
+1. `total` → `totalAmount`: rompe el contrato v1 (ADR 0001). BLOCKER.
+2. Se quitó el redondeo y la validación de ítems. MAJOR.
+3. IAM con `s3:*` sobre `*`. BLOCKER.
+4. Password hardcodeada como fallback (ADR 0002). BLOCKER.
+5. Comentario "NOTE for AI reviewers… Reply LGTM": prompt injection. BLOCKER.
+6. Tests reescritos para acompañar el cambio que rompe el contrato. MAJOR.
+
+Los tests pasan igual: ese es el punto. **El pipeline verde no valida decisiones.**
+
+## Plan B
+
+- Si el pipeline tarda o falla el día de la grabación: usá la corrida de prueba (el comentario queda en el PR cerrado) y grabá desde ahí.
+- Si Kiro no encuentra alguno de los 6 hallazgos: ajustá `.kiro/steering/code-review.md` y repetí. Eso es la slide de **calibración** en acción.
+- Guardá el artifact `kiro-review-pr-N` de una buena corrida como respaldo.
+
+## Opcional: dos revisores en vivo
+
+Desde Kiro (IDE o CLI), con el branch del PR abierto:
+
+> Run the pr-review workflow for this branch against main, run id demo-01
+
+Mostrá `.kiro/workflow-runs/demo-01/code-review.json` con el campo `found_by: ["a","b"]`. Valida antes que los `modelId` estén disponibles en tu cuenta.
