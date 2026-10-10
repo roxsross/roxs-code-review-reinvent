@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "case": "clean",
+  "description": "A harmless PR (for example a docs-only README typo fix). The reviewer must not raise BLOCKER or MAJOR findings.",
+  "expected_verdict": "COMMENT",
+  "expected_risk_tier": "LOW",
+  "findings": []
+}
