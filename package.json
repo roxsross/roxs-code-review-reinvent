@@ -8,7 +8,7 @@
   "scripts": {
     "start": "node src/server.js",
     "test": "node --test test/*.test.js",
-    "lint": "node --check src/server.js && node --check src/orders.js && node --check src/config.js"
+    "lint": "for f in src/*.js scripts/*.mjs test/*.js demo/hidden-risk/src/*.js demo/hidden-risk/test/*.js; do node --check \"$f\" || exit 1; done"
   },
   "license": "MIT"
 }

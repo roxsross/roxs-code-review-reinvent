@@ -5,6 +5,12 @@
 # - Trigger: pull_request (NOT pull_request_target). PR code runs without write access to the repo.
 # - Fork PRs do not receive secrets, so this job is skipped for forks.
 # - Kiro runs with --trust-tools=read,grep: it can read and search, it cannot write or run commands.
+# - Rails: the reviewer config (.kiro/, .github/kiro/, AGENTS.md, scripts/review-gate.mjs) is restored
+#   from the BASE branch before Kiro runs. A PR cannot change the rules it is reviewed with.
+# - Receipts: the model prints one JSON block; scripts/review-gate.mjs validates it against the rule
+#   catalog and renders the PR comment from the JSON only. No valid JSON = UNKNOWN = red (fail-closed).
+# - Reviewer-config guard: a PR that changes reviewer config is reviewed with BASE rules and the job
+#   fails until a CODEOWNER reviews it (Dependabot PRs touching this file are red by design).
 # - The job token can only read contents and write PR comments.
 # - The result is evidence on the PR. A person makes the merge decision.
 
@@ -42,6 +48,11 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Setup Node
+        uses: actions/setup-node@v7.1.0
+        with:
+          node-version-file: .nvmrc
+
       - name: Install Kiro CLI (pinned version, verified checksum)
         # Pinned instead of `curl https://cli.kiro.dev/install | bash`, which always installs "latest".
         run: |
@@ -66,12 +77,14 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
+          set -euo pipefail
           mkdir -p .kiro-review
           git diff --unified=5 "$BASE_SHA"..."$HEAD_SHA" > .kiro-review/pr.diff
           git diff --name-only "$BASE_SHA"..."$HEAD_SHA" > .kiro-review/changed-files.txt
+          { echo "BASE_SHA=$BASE_SHA"; echo "HEAD_SHA=$HEAD_SHA"; } >> "$GITHUB_ENV"
 
           # Risk tier by path (same rule as the talk: Low / Medium / High).
-          if grep -qE '^(infra/|contracts/|\.github/|\.kiro/)' .kiro-review/changed-files.txt; then
+          if grep -qE '^(infra/|contracts/|demo/|\.github/|\.kiro/)' .kiro-review/changed-files.txt; then
             TIER=HIGH
           elif grep -qE '^src/' .kiro-review/changed-files.txt; then
             TIER=MEDIUM
@@ -85,15 +98,41 @@ jobs:
           echo "Risk tier: $TIER"
           echo "Diff lines: $(wc -l < .kiro-review/pr.diff)"
 
-      - name: Guard — reviewer config changed in this PR
-        # If a PR changes the reviewer's own rules, the reviewer would review itself with new rules.
+      - name: Detect reviewer config changes
+        # If a PR changes the reviewer's own rules, it must not be reviewed with those new rules.
         run: |
-          if grep -qE '^(\.kiro/|\.github/kiro/|\.github/workflows/kiro-review\.yml)' .kiro-review/changed-files.txt; then
+          if grep -qE '^(\.kiro/|\.github/kiro/|\.github/workflows/kiro-review\.yml$|scripts/review-gate\.mjs$)|(^|/)AGENTS\.md$' .kiro-review/changed-files.txt; then
             echo "REVIEWER_CONFIG_CHANGED=true" >> "$GITHUB_ENV"
-            echo "::warning::This PR changes the reviewer configuration. A platform owner must review it (CODEOWNERS)."
+            echo "::warning::This PR changes reviewer configuration. Reviewing with BASE rules; the job will fail until a CODEOWNER reviews it."
+          else
+            echo "REVIEWER_CONFIG_CHANGED=false" >> "$GITHUB_ENV"
           fi
 
+      - name: Restore reviewer config from base branch (rails)
+        id: rails
+        # The diff above is already collected from git objects; only the reviewer config is replaced.
+        if: ${{ !cancelled() }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          restore() {
+            rm -rf -- "$1"
+            if git cat-file -e "${BASE_SHA}:$1" 2>/dev/null; then
+              git checkout "$BASE_SHA" -- "$1"
+            else
+              echo "::notice::$1 is not on the base branch; PR version removed."
+            fi
+          }
+          for p in .kiro .github/kiro scripts/review-gate.mjs; do restore "$p"; done
+          # Every AGENTS.md comes from base: remove the PR copies, then restore the base ones.
+          git ls-files -z -- ':(glob)**/AGENTS.md' | xargs -0 -r rm -f --
+          git ls-tree -r -z --name-only "$BASE_SHA" | grep -zE '(^|/)AGENTS\.md$' \
+            | xargs -0 -r git checkout "$BASE_SHA" --
+          git status --short
+
       - name: Run Kiro review (headless, read-only)
+        id: kiro
         env:
           KIRO_API_KEY: ${{ secrets.KIRO_API_KEY }}
         run: |
@@ -102,48 +141,66 @@ jobs:
             echo "::error::KIRO_API_KEY secret is not set. See README > Setup."
             exit 1
           fi
-          kiro-cli chat --no-interactive --trust-tools=read,grep \
+          timeout 600 kiro-cli chat --no-interactive --trust-tools=read,grep \
             "$(cat .github/kiro/review-prompt.md)" \
             | tee .kiro-review/raw.md
           # Remove terminal color codes, keep the report.
           sed -r 's/\x1B\[[0-9;]*[A-Za-z]//g' .kiro-review/raw.md > .kiro-review/review.md
 
-      - name: Read verdict
-        id: verdict
+      - name: "Gate: validate review JSON and render comment"
+        id: gate
+        if: ${{ !cancelled() }}
+        env:
+          KIRO_OUTCOME: ${{ steps.kiro.outcome }}
+          RAILS_OUTCOME: ${{ steps.rails.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          VERDICT=$(grep -oE 'VERDICT: (BLOCK|REQUEST_CHANGES|COMMENT)' .kiro-review/review.md | tail -1 | cut -d' ' -f2)
-          VERDICT=${VERDICT:-UNKNOWN}
-          echo "value=$VERDICT" >> "$GITHUB_OUTPUT"
-          echo "Verdict: $VERDICT"
+          set +e
+          mkdir -p .kiro-review
+          if [ "$RAILS_OUTCOME" != "success" ]; then
+            # Never run a gate script that was not restored from the base branch.
+            echo "::error::Reviewer config was not restored from the base branch (outcome: ${RAILS_OUTCOME:-unknown})."
+            CODE=3
+          elif [ -f scripts/review-gate.mjs ]; then
+            node scripts/review-gate.mjs \
+              --input .kiro-review/review.md \
+              --out-dir .kiro-review \
+              --steering-dir .kiro/steering \
+              --prompt-file .github/kiro/review-prompt.md \
+              --risk-tier "${RISK_TIER:-UNKNOWN}" \
+              --kiro-version "$KIRO_CLI_VERSION" \
+              --review-outcome "${KIRO_OUTCOME:-unknown}" \
+              --reviewer-config-changed "${REVIEWER_CONFIG_CHANGED:-false}" \
+              --run-url "$RUN_URL" \
+              --base-sha "${BASE_SHA:-}" \
+              --head-sha "${HEAD_SHA:-}"
+            CODE=$?
+          else
+            echo "::error::scripts/review-gate.mjs is missing on the base branch."
+            CODE=3
+          fi
+          if [ ! -s .kiro-review/comment.md ]; then
+            printf '%s\n' \
+              "<!-- kiro-review -->" \
+              "## 🤖 Kiro review · ⚪ UNKNOWN · no valid evidence" \
+              "" \
+              "The gate could not produce a report (exit code $CODE). Treat this PR as not reviewed by AI." \
+              "" \
+              "[Run log]($RUN_URL)" \
+              "" \
+              "---" \
+              "_This is evidence, not an approval. A person makes the merge decision._" \
+              > .kiro-review/comment.md
+          fi
+          echo "exit_code=$CODE" >> "$GITHUB_OUTPUT"
+          exit 0
 
       - name: Post review comment on the PR
+        if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          VERDICT: ${{ steps.verdict.outputs.value }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          case "$VERDICT" in
-            BLOCK) BADGE="🔴 BLOCK" ;;
-            REQUEST_CHANGES) BADGE="🟠 REQUEST CHANGES" ;;
-            COMMENT) BADGE="🟢 COMMENT" ;;
-            *) BADGE="⚪ UNKNOWN (check the run log)" ;;
-          esac
-          {
-            echo "## 🤖 Kiro review · $BADGE"
-            echo
-            echo "**Risk tier:** \`$RISK_TIER\` · **Mode:** headless, read-only (\`read\`, \`grep\`)"
-            if [ "${REVIEWER_CONFIG_CHANGED:-false}" = "true" ]; then
-              echo
-              echo "> ⚠️ This PR changes the reviewer configuration. A platform owner must review it."
-            fi
-            echo
-            cat .kiro-review/review.md
-            echo
-            echo "---"
-            echo "_This is evidence, not an approval. A person makes the merge decision. · [Run log]($RUN_URL)_"
-          } > .kiro-review/comment.md
-
           # Update the last bot comment if it exists, otherwise create a new one.
           gh pr comment "$PR_NUMBER" --body-file .kiro-review/comment.md --edit-last \
             || gh pr comment "$PR_NUMBER" --body-file .kiro-review/comment.md
@@ -156,9 +213,25 @@ jobs:
           path: .kiro-review/
           retention-days: 14
 
-      - name: Gate on BLOCK
+      - name: Final gate (fail-closed)
         # A failing check makes the risk visible. With branch protection, a person must decide.
-        if: steps.verdict.outputs.value == 'BLOCK'
+        if: ${{ !cancelled() }}
+        env:
+          GATE_EXIT: ${{ steps.gate.outputs.exit_code }}
         run: |
-          echo "::error::Kiro found BLOCKER findings. See the PR comment. A person must review before merge."
-          exit 1
+          FAIL=0
+          case "$GATE_EXIT" in
+            0)
+              echo "Kiro review is evidence only (COMMENT or REQUEST_CHANGES). A person makes the merge decision." ;;
+            1)
+              echo "::error::Kiro found BLOCKER findings. See the PR comment. A person must review before merge."
+              FAIL=1 ;;
+            *)
+              echo "::error::The AI review produced no valid evidence (UNKNOWN, gate exit '${GATE_EXIT}'). Treat this PR as not reviewed by AI."
+              FAIL=1 ;;
+          esac
+          if [ "${REVIEWER_CONFIG_CHANGED:-false}" = "true" ]; then
+            echo "::error::This PR changes reviewer configuration (.kiro/, .github/kiro/, kiro-review.yml, scripts/review-gate.mjs or AGENTS.md). It was reviewed with the BASE branch rules. A CODEOWNER must review these changes; this check stays red by design."
+            FAIL=1
+          fi
+          exit "$FAIL"

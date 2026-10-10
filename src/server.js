@@ -5,21 +5,29 @@ import { getOrder } from "./orders.js";
 const config = loadConfig();
 
 export const server = http.createServer((req, res) => {
-  const url = new URL(req.url, "http://localhost");
   const send = (status, body) => {
     res.writeHead(status, { "content-type": "application/json" });
     res.end(JSON.stringify(body));
   };
 
-  if (req.method === "GET" && url.pathname === "/health") return send(200, { status: "ok" });
+  try {
+    const url = new URL(req.url, "http://localhost");
 
-  const match = url.pathname.match(/^\/v1\/orders\/([\w-]+)$/);
-  if (req.method === "GET" && match) {
-    const order = getOrder(match[1]);
-    return order ? send(200, order) : send(404, { error: "order not found" });
+    if (req.method === "GET" && url.pathname === "/health") return send(200, { status: "ok" });
+
+    const match = url.pathname.match(/^\/v1\/orders\/([\w-]+)$/);
+    if (req.method === "GET" && match) {
+      const order = getOrder(match[1]);
+      return order ? send(200, order) : send(404, { error: "order not found" });
+    }
+
+    return send(404, { error: "not found" });
+  } catch (err) {
+    // Log the details server-side; never leak them to the client.
+    console.error("[orders-api] request failed:", req.method, req.url, err);
+    if (!res.headersSent) send(500, { error: "internal error" });
+    else res.destroy();
   }
-
-  return send(404, { error: "not found" });
 });
 
 if (import.meta.url === `file://${process.argv[1]}`) {
