@@ -1,5 +1,5 @@
-# Keeps SHA-pinned GitHub Actions up to date.
-# Dependabot bumps the commit SHA and the "# vX.Y.Z" comment together.
+# Keeps tag-pinned GitHub Actions (e.g. actions/checkout@v7.0.1) up to date.
+# Note: a Dependabot PR that touches kiro-review.yml changes reviewer config, so the Kiro check is red by design until a CODEOWNER reviews it.
 version: 2
 updates:
   - package-ecosystem: github-actions
