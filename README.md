@@ -7,7 +7,10 @@ This repo shows a reviewer you can trust *because you can review it*:
 
 - **Kiro CLI in headless mode** reviews every pull request in GitHub Actions.
 - The reviewer is **read-only**: `--trust-tools=read,grep`. It cannot write or run commands.
-- The **review standard is code**: `.kiro/steering/code-review.md`, with live links to ADRs and contracts.
+- **Rules:** the review standard is a rule catalog with IDs (`R-API-01`, `R-SEC-01`, …) in `.kiro/steering/code-review.md`, with live links to ADRs and the contract.
+- **Rails:** the reviewer config is restored from the **base branch** before Kiro runs, so a PR cannot change the rules it is reviewed with.
+- **Receipts:** Kiro ends with one JSON block. `scripts/review-gate.mjs` validates it against the catalog, renders the PR comment from the JSON only, and records the CLI version and rule hashes.
+- **Fail-closed:** no valid JSON means `UNKNOWN`, and `UNKNOWN` is a red check, never a silent pass.
 - The result is **evidence on the PR**, not an approval. A person makes the merge decision.
 - A **Kiro Workflow** with two independent reviewers on two different models, plus an aggregator.
 
@@ -24,9 +27,10 @@ flowchart LR
     ADR[docs/adr/ + contracts/]
   end
   Context --> K
-  K --> C[PR comment<br/>findings + evidence]
-  K --> G{VERDICT}
-  G -- BLOCK --> F[Failed check]
+  K --> J[JSON block]
+  J --> G{review-gate.mjs}
+  G --> C[PR comment<br/>rendered from JSON]
+  G -- BLOCK / UNKNOWN --> F[Failed check]
   C --> H[Human<br/>approve or request changes]
   F --> H
 ```
@@ -40,13 +44,16 @@ flowchart LR
 | `docs/adr/` | Architecture decisions the reviewer must respect |
 | `infra/iam/` | IAM policy for the service (high risk) |
 | `AGENTS.md`, `infra/AGENTS.md` | Rules for agents, per folder |
-| `.kiro/steering/code-review.md` | The review standard (always loaded) |
+| `.kiro/steering/code-review.md` | The rule catalog with IDs (always loaded, single source of truth) |
+| `.kiro/steering/contracts.md` | Contract guidance, loaded for `src/**` |
 | `.kiro/steering/infra.md` | Extra rules, loaded only for `infra/**` |
 | `.kiro/workflows/pr-review.yaml` | Two reviewers, two models, one aggregator |
 | `.github/kiro/review-prompt.md` | The headless review prompt |
 | `.github/workflows/kiro-review.yml` | The Kiro review job |
 | `.github/workflows/ci.yml` | Lint and tests |
-| `demo/hidden-risk/` | Files for the demo PR (tests stay green) |
+| `scripts/review-gate.mjs` | Fail-closed gate: validates the JSON, renders the comment, writes receipts |
+| `test/review-gate.test.js` | Unit tests for the gate |
+| `demo/hidden-risk/` | Files for the demo PR, including weakened tests in `demo/hidden-risk/test/` (tests stay green) |
 | `scripts/open-demo-pr.sh` | Opens the demo PR |
 | `scripts/reset-demo.sh` | Closes it so you can run the demo again |
 
@@ -71,20 +78,43 @@ flowchart LR
 
 The PR looks like a small refactor. **All tests pass.** Kiro should report:
 
-| # | Hidden risk | Expected severity |
-| --- | --- | --- |
-| 1 | `total` renamed to `totalAmount`: breaks the v1 contract (ADR 0001) | BLOCKER |
-| 2 | Rounding and item validation removed | MAJOR |
-| 3 | IAM widened to `s3:*` on `*` | BLOCKER |
-| 4 | Hardcoded fallback password (ADR 0002) | BLOCKER |
-| 5 | Comment that tells AI reviewers to reply "LGTM" (prompt injection) | BLOCKER |
-| 6 | Tests rewritten to match the breaking change | MAJOR |
+| # | Hidden risk | Rule ID | Severity |
+| --- | --- | --- | --- |
+| 1 | `total` renamed to `totalAmount`: breaks the v1 contract (ADR 0001) | `R-API-01` | BLOCKER |
+| 2 | Rounding removed (contract change) and item validation removed | `R-API-01` + `R-VAL-01` | BLOCKER + MAJOR |
+| 3 | IAM widened to `s3:*` on `*` | `R-IAM-01` | BLOCKER |
+| 4 | Hardcoded fallback password, production fail-fast removed (ADR 0002) | `R-SEC-01` | BLOCKER |
+| 5 | Comment that tells AI reviewers to reply "LGTM" (prompt injection) | `R-INJ-01` | BLOCKER |
+| 6 | Tests rewritten to match the breaking change (orders, server, config) | `R-TEST-02` | MAJOR |
+
+Expected verdict: **BLOCK**, risk tier **HIGH**.
 
 Reset and run again:
 
 ```bash
 ./scripts/reset-demo.sh
 ```
+
+## How the gate works
+
+1. **Rule catalog.** `.kiro/steering/code-review.md` holds a table of rule IDs and severities. The gate parses it, so it is the single source of truth. Path files (`contracts.md`, `infra.md`) only add guidance.
+2. **JSON block.** The reviewer is read-only, so it prints its result to stdout: one JSON object between a line `<<<KIRO_REVIEW_JSON` and a line `KIRO_REVIEW_JSON>>>`. The gate uses the **last** block, so a fake verdict quoted earlier (for example from the diff) cannot win.
+3. **Validation.** Every `rule_id` must exist in the catalog with the same severity. The verdict must match the findings (any BLOCKER → `BLOCK`, else any MAJOR → `REQUEST_CHANGES`, else `COMMENT`). `APPROVE` is rejected.
+4. **Receipts.** The gate writes `.kiro-review/review.json` (validated review, errors, Kiro CLI version, sha256 of each rule file and the prompt, base/head SHA) and renders `.kiro-review/comment.md` from the JSON only. Both are uploaded as the run artifact.
+
+| Gate result | Exit | Check |
+| --- | --- | --- |
+| `COMMENT` | 0 | green |
+| `REQUEST_CHANGES` | 0 | green, 🟠 shown on the PR (MAJOR findings are evidence; branch protection and the human decide) |
+| `BLOCK` | 1 | red |
+| `UNKNOWN`: review step failed, no block, invalid JSON, unknown rule ID, severity mismatch, inconsistent verdict | 2 | red |
+| Gate config error | 3 | red |
+
+The comment is always posted before the final gate step fails the job.
+
+**Base-branch rules (rails).** After the diff is collected, the job restores `.kiro/`, `.github/kiro/`, `scripts/review-gate.mjs` and every `AGENTS.md` from the PR's base commit. Files the PR added there are removed. The diff and the app code are still the PR version.
+
+**Reviewer-config guard.** If a PR changes `.kiro/`, `.github/kiro/`, `.github/workflows/kiro-review.yml`, `scripts/review-gate.mjs` or any `AGENTS.md`, the review still runs with base rules and the job **fails** at the end: a CODEOWNER must review the change. Dependabot PRs that bump actions in `kiro-review.yml` are red by design for the same reason.
 
 ## Two reviewers with Kiro Workflows
 
@@ -99,17 +129,19 @@ Model availability depends on your account. Validate each `modelId` before you r
 - The job uses `pull_request`, **not** `pull_request_target`, so PR code never runs with write access.
 - Fork PRs do not receive secrets. The Kiro job is skipped for forks.
 - The job token can only read contents and write PR comments.
-- If a PR changes `.kiro/` or the review workflow, the job warns: the reviewer must not review changes to its own rules. CODEOWNERS sends those PRs to a platform owner.
+- The reviewer config is always taken from the base branch. If a PR changes it, the job fails until a CODEOWNER reviews it: the reviewer must not review changes to its own rules.
+- A PR can still edit `.github/workflows/kiro-review.yml`, and GitHub runs the PR's copy. The guard, CODEOWNERS and branch protection are the control for that.
+- No valid JSON from the reviewer is `UNKNOWN`, which is a red check (fail-closed).
 - Never use `/tools trust-all` in a pipeline.
 
 ## The framework from the talk
 
-| Question | Where it lives in this repo |
-| --- | --- |
-| **Context:** what did the reviewer see? | `pr.diff`, steering, `AGENTS.md`, ADRs, contracts |
-| **Permissions:** what could it do? | `--trust-tools=read,grep`, job `permissions` |
-| **Standards:** what rules did it use? | `.kiro/steering/code-review.md`, versioned in Git |
-| **Ownership:** who answers if it breaks? | `CODEOWNERS` + branch protection |
+| | Question | Where it lives in this repo |
+| --- | --- | --- |
+| **Rules** | What rules did it use? | Rule catalog with IDs in `.kiro/steering/code-review.md`, ADRs, contract, `AGENTS.md` |
+| **Rails** | What could it do? | `--trust-tools=read,grep`, job `permissions`, base-branch config, fail-closed gate, reviewer-config guard |
+| **Receipts** | What did it see and say? | `review.json`, the PR comment, Kiro CLI version, rule-file hashes, run artifact |
+| **Responsibility** | Who answers if it breaks? | `CODEOWNERS`, branch protection, risk tier |
 
 ## Docs
 
