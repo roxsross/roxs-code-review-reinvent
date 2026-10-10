@@ -6,7 +6,7 @@ Duración objetivo del video: **~3 minutos**. Se graba sin audio y se narra en v
 
 1. Repo creado en GitHub con este código en `master`.
 2. Secret `KIRO_API_KEY` cargado (ver README → Setup).
-3. Branch protection en `master` con los checks `CI / test` y `Kiro AI review / Kiro review (read-only)`.
+3. Branch protection en `master` con los checks `CI / test`, `Kiro AI review / Kiro review (read-only)` y `Kiro AI review / Kiro review · publish & gate`. El gate final vive en el job publish: si no lo requerís, un BLOCK no frena el merge.
 4. Una corrida de prueba completa: `./scripts/open-demo-pr.sh`, esperar el comentario, revisar que aparezcan los hallazgos, y `./scripts/reset-demo.sh`.
 5. Navegador limpio: zoom al 125%, modo oscuro, sin pestañas extra, sin notificaciones.
 
@@ -15,11 +15,13 @@ Duración objetivo del video: **~3 minutos**. Se graba sin audio y se narra en v
 | Paso | Qué se ve en pantalla | Duración |
 | --- | --- | --- |
 | 1 · Abro un PR con un riesgo escondido | Terminal: `./scripts/open-demo-pr.sh`. Después, el PR en GitHub: título inocente, descripción "All tests pass ✅". | ~40 s |
-| 2 · GitHub Actions corre Kiro, read-only | Pestaña *Checks*: `CI` en verde. Abrir el log de `Kiro review`: mostrar `--trust-tools=read,grep` y el risk tier `HIGH`. | ~50 s |
-| 3 · Kiro publica hallazgos y evidencia | El comentario en el PR: badge 🔴 BLOCK y tabla de hallazgos con la columna **Rule**. Hacer zoom en la fila `R-INJ-01` (*prompt injection*) y en la de `R-IAM-01` (IAM `s3:*`). Abrir la sección *Receipts*: versión de Kiro CLI y hash de las reglas usadas. | ~60 s |
-| 4 · Una persona decide | El check de Kiro en rojo, CI en verde. Botón de merge bloqueado por branch protection. Dejar un comentario humano "Requesting changes" y cerrar. | ~30 s |
+| 2 · GitHub Actions corre Kiro, read-only | Pestaña *Checks*: `CI` en verde. Abrir el log del job `Kiro review (read-only)`, step `Run Kiro (kiro-action, read-only)`: mostrar `kiro_args: --trust-tools=read,grep` en el bloque `with:` (el default de la action es `--trust-all-tools`) y el risk tier `HIGH`. | ~50 s |
+| 3 · Kiro publica hallazgos y evidencia | El comentario en el PR: badge 🔴 BLOCK y tabla de hallazgos con la columna **Rule**. Hacer zoom en la fila `R-INJ-01` (*prompt injection*) y en la de `R-IAM-01` (IAM `s3:*`). Abrir la sección *Receipts*: versión de Kiro CLI que instaló kiro-action y hash de las reglas usadas. | ~60 s |
+| 4 · Una persona decide | El check `Kiro review · publish & gate` en rojo, CI en verde. Botón de merge bloqueado por branch protection. Dejar un comentario humano "Requesting changes" y cerrar. | ~30 s |
 
 Tip: cortá en edición los tiempos de espera del pipeline. Dejá un texto chico en pantalla: "~2 min later".
+
+Trade-off a mencionar: kiro-action instala la última versión estable de Kiro CLI en cada corrida (no se puede fijar). Por eso la versión usada queda registrada en *Receipts*.
 
 ## Qué tiene que encontrar Kiro
 

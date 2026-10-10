@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 // review-gate.mjs · fail-closed gate for the headless Kiro review.
 //
-// The reviewer runs read-only (--trust-tools=read,grep), so it cannot write files.
-// It prints its result to stdout as ONE JSON block between a line `<<<KIRO_REVIEW_JSON`
-// and a line `KIRO_REVIEW_JSON>>>`. This script:
+// The reviewer runs through kirodotdev-labs/kiro-action, read-only (--trust-tools=read,grep),
+// so it cannot write files. It prints its result as ONE JSON block between a line
+// `<<<KIRO_REVIEW_JSON` and a line `KIRO_REVIEW_JSON>>>`. The workflow saves the action's
+// `kiro_output` (ANSI-stripped stdout, then stderr appended after it) to the input file;
+// text after the closing marker is ignored. This script:
 //   1. takes the LAST marker-delimited block from the cleaned output,
 //   2. parses and validates it against the schema and the rule catalog
 //      (rule IDs + severities are parsed from .kiro/steering/*.md table rows),
@@ -233,7 +235,7 @@ export function renderComment({ status, review, errors = [], warnings = [], meta
     out.push("> ⚠ This PR changes reviewer configuration. The review used the BASE branch rules. A CODEOWNER must review the config change (this check is red by design).", "");
   }
   const reviewerTier = review ? ` · reviewer assessment: \`${review.risk_tier}\`` : "";
-  out.push(`**Risk tier:** \`${cell(meta.riskTier || "UNKNOWN", 20)}\` (by changed paths)${reviewerTier} · **Mode:** headless, read-only (\`read\`, \`grep\`)`, "");
+  out.push(`**Risk tier:** \`${cell(meta.riskTier || "UNKNOWN", 20)}\` (by changed paths)${reviewerTier} · **Mode:** kiro-action, headless, read-only (\`read\`, \`grep\`)`, "");
 
   if (status === "UNKNOWN" || !review) {
     out.push("The AI review produced no valid evidence:", "");

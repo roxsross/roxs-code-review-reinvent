@@ -5,8 +5,8 @@ Demo repository for the AWS re:Invent lightning talk **COM331**, by Rossana Suar
 
 This repo shows a reviewer you can trust *because you can review it*:
 
-- **Kiro CLI in headless mode** reviews every pull request in GitHub Actions.
-- The reviewer is **read-only**: `--trust-tools=read,grep`. It cannot write or run commands.
+- The official **[`kirodotdev-labs/kiro-action`](https://github.com/kirodotdev-labs/kiro-action)** (headless Kiro CLI) reviews every pull request in GitHub Actions.
+- The reviewer is **read-only**: `--trust-tools=read,grep` instead of the action's default `--trust-all-tools`. It cannot write or run commands, and its job never holds a write token.
 - **Rules:** the review standard is a rule catalog with IDs (`R-API-01`, `R-SEC-01`, …) in `.kiro/steering/code-review.md`, with live links to ADRs and the contract.
 - **Rails:** the reviewer config is restored from the **base branch** before Kiro runs, so a PR cannot change the rules it is reviewed with.
 - **Receipts:** Kiro ends with one JSON block. `scripts/review-gate.mjs` validates it against the catalog, renders the PR comment from the JSON only, and records the CLI version and rule hashes.
@@ -19,20 +19,30 @@ This repo shows a reviewer you can trust *because you can review it*:
 ```mermaid
 flowchart LR
   PR[Pull request<br/>human or agent] --> GA[GitHub Actions<br/>on: pull_request]
-  GA --> K[Kiro CLI headless<br/>read, grep only]
-  subgraph Context
+  subgraph review["job review · contents: read"]
+    K[kiro-action<br/>read, grep only]
+    J[JSON block]
+    G{review-gate.mjs}
+    K --> J --> G
+  end
+  subgraph Context["Context (rules from base)"]
     D[git diff]
     S[.kiro/steering/]
     A[AGENTS.md]
     ADR[docs/adr/ + contracts/]
   end
+  GA --> K
   Context --> K
-  K --> J[JSON block]
-  J --> G{review-gate.mjs}
-  G --> C[PR comment<br/>rendered from JSON]
-  G -- BLOCK / UNKNOWN --> F[Failed check]
+  G --> ART[(artifact<br/>comment.md + gate.env)]
+  subgraph publish["job publish · pull-requests: write"]
+    C[PR comment<br/>rendered from JSON]
+    F{Final gate}
+  end
+  ART --> C
+  ART --> F
+  F -- BLOCK / UNKNOWN / config changed --> X[Failed check]
   C --> H[Human<br/>approve or request changes]
-  F --> H
+  X --> H
 ```
 
 ## Repository map
@@ -49,7 +59,7 @@ flowchart LR
 | `.kiro/steering/infra.md` | Extra rules, loaded only for `infra/**` |
 | `.kiro/workflows/pr-review.yaml` | Two reviewers, two models, one aggregator |
 | `.github/kiro/review-prompt.md` | The headless review prompt |
-| `.github/workflows/kiro-review.yml` | The Kiro review job |
+| `.github/workflows/kiro-review.yml` | Two jobs: `review` (kiro-action + gate, read-only token) and `publish` (comment + final gate) |
 | `.github/workflows/ci.yml` | Lint and tests |
 | `scripts/review-gate.mjs` | Fail-closed gate: validates the JSON, renders the comment, writes receipts |
 | `test/review-gate.test.js` | Unit tests for the gate |
@@ -67,7 +77,7 @@ flowchart LR
 4. **Protect `master`**: *Settings → Branches → Add rule*
    - Require a pull request before merging, with 1 approval.
    - Require review from Code Owners.
-   - Require status checks: `CI / test` and `Kiro AI review / Kiro review (read-only)`.
+   - Require status checks: `CI / test`, `Kiro AI review / Kiro review (read-only)` and `Kiro AI review / Kiro review · publish & gate`. The final gate lives in the publish job, so publish **must** be required.
 5. **Edit `.github/CODEOWNERS`** with your users or teams.
 
 ## Run the demo
@@ -100,7 +110,9 @@ Reset and run again:
 1. **Rule catalog.** `.kiro/steering/code-review.md` holds a table of rule IDs and severities. The gate parses it, so it is the single source of truth. Path files (`contracts.md`, `infra.md`) only add guidance.
 2. **JSON block.** The reviewer is read-only, so it prints its result to stdout: one JSON object between a line `<<<KIRO_REVIEW_JSON` and a line `KIRO_REVIEW_JSON>>>`. The gate uses the **last** block, so a fake verdict quoted earlier (for example from the diff) cannot win.
 3. **Validation.** Every `rule_id` must exist in the catalog with the same severity. The verdict must match the findings (any BLOCKER → `BLOCK`, else any MAJOR → `REQUEST_CHANGES`, else `COMMENT`). `APPROVE` is rejected.
-4. **Receipts.** The gate writes `.kiro-review/review.json` (validated review, errors, Kiro CLI version, sha256 of each rule file and the prompt, base/head SHA) and renders `.kiro-review/comment.md` from the JSON only. Both are uploaded as the run artifact.
+4. **Receipts.** The gate writes `.kiro-review/review.json` (validated review, errors, Kiro CLI version, sha256 of each rule file and the prompt, base/head SHA) and renders `.kiro-review/comment.md` from the JSON only. Both are uploaded as the run artifact, with `gate.env` (exit code, reviewer-config flag, risk tier) for the publish job.
+
+The Check column is the final gate in the `Kiro review · publish & gate` job:
 
 | Gate result | Exit | Check |
 | --- | --- | --- |
@@ -110,11 +122,15 @@ Reset and run again:
 | `UNKNOWN`: review step failed, no block, invalid JSON, unknown rule ID, severity mismatch, inconsistent verdict | 2 | red |
 | Gate config error | 3 | red |
 
-The comment is always posted before the final gate step fails the job.
+The publish job always posts the comment before its final gate fails. The gate is also red when the review job failed or was cancelled, or when `gate.env` is missing or garbled.
+
+**Two jobs.** `Kiro review (read-only)` runs kiro-action and the gate with `contents: read` only. `Kiro review · publish & gate` downloads the artifact, posts the comment with `pull-requests: write`, and runs the final gate. It does not check out the PR and runs no PR code, so Kiro and the write token never share a job.
+
+**Trade-off: Kiro CLI version.** kiro-action installs the latest stable Kiro CLI on every run (no version input, no checksum). The previous design pinned 2.29.0 with a sha256 check. We accept "latest" to use the official action, and record the version actually used in the Receipts of the comment and in `review.json`. The action itself is pinned by full commit SHA, and Dependabot bumps it.
 
 **Base-branch rules (rails).** After the diff is collected, the job restores `.kiro/`, `.github/kiro/`, `scripts/review-gate.mjs` and every `AGENTS.md` from the PR's base commit. Files the PR added there are removed. The diff and the app code are still the PR version.
 
-**Reviewer-config guard.** If a PR changes `.kiro/`, `.github/kiro/`, `.github/workflows/kiro-review.yml`, `scripts/review-gate.mjs` or any `AGENTS.md`, the review still runs with base rules and the job **fails** at the end: a CODEOWNER must review the change. Dependabot PRs that bump actions in `kiro-review.yml` are red by design for the same reason.
+**Reviewer-config guard.** If a PR changes `.kiro/`, `.github/kiro/`, `.github/workflows/kiro-review.yml`, `scripts/review-gate.mjs` or any `AGENTS.md`, the review still runs with base rules and the final gate in the publish job **fails**: a CODEOWNER must review the change. Dependabot PRs that bump actions in `kiro-review.yml` are red by design for the same reason.
 
 ## Two reviewers with Kiro Workflows
 
@@ -127,8 +143,11 @@ Model availability depends on your account. Validate each `modelId` before you r
 ## Security notes
 
 - The job uses `pull_request`, **not** `pull_request_target`, so PR code never runs with write access.
-- Fork PRs do not receive secrets. The Kiro job is skipped for forks.
-- The job token can only read contents and write PR comments.
+- Fork PRs do not receive secrets. Both Kiro jobs are skipped for forks.
+- Two tokens: the `review` job (where Kiro runs) can only read contents. Only the `publish` job can write PR comments, and it never checks out or runs PR code.
+- `kirodotdev-labs/kiro-action` is pinned by full commit SHA. GitHub-owned actions are pinned by version tag.
+- kiro-action adds the PR title, description and recent comments to the prompt. The review prompt treats them as untrusted data.
+- `.kiro-review/` is reset after checkout, so files a PR commits there are never published. The artifact uses `include-hidden-files: true` because the folder is hidden.
 - The reviewer config is always taken from the base branch. If a PR changes it, the job fails until a CODEOWNER reviews it: the reviewer must not review changes to its own rules.
 - A PR can still edit `.github/workflows/kiro-review.yml`, and GitHub runs the PR's copy. The guard, CODEOWNERS and branch protection are the control for that.
 - No valid JSON from the reviewer is `UNKNOWN`, which is a red check (fail-closed).
@@ -139,13 +158,14 @@ Model availability depends on your account. Validate each `modelId` before you r
 | | Question | Where it lives in this repo |
 | --- | --- | --- |
 | **Rules** | What rules did it use? | Rule catalog with IDs in `.kiro/steering/code-review.md`, ADRs, contract, `AGENTS.md` |
-| **Rails** | What could it do? | `--trust-tools=read,grep`, job `permissions`, base-branch config, fail-closed gate, reviewer-config guard |
+| **Rails** | What could it do? | `--trust-tools=read,grep`, job `permissions` (write token only in publish job), base-branch config, fail-closed gate, reviewer-config guard |
 | **Receipts** | What did it see and say? | `review.json`, the PR comment, Kiro CLI version, rule-file hashes, run artifact |
 | **Responsibility** | Who answers if it breaks? | `CODEOWNERS`, branch protection, risk tier |
 
 ## Docs
 
 - Headless mode: https://kiro.dev/docs/cli/headless/
+- Kiro GitHub Action: https://github.com/kirodotdev-labs/kiro-action
 - Workflows: https://kiro.dev/docs/workflows/ · Examples: https://kiro.dev/docs/workflows/patterns/
 - Steering: https://kiro.dev/docs/steering/
 - Permissions: https://kiro.dev/docs/permissions/

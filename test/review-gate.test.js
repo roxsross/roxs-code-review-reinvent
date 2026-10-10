@@ -155,6 +155,25 @@ test("model text is escaped in the comment table", () => {
   assert.ok(!r.md.includes("<script>"));
 });
 
+test("kiro-action output: a valid block followed by stderr noise and a Summary trailer passes", () => {
+  const text = wrap(review()) + "\nwarning: something on stderr\n\n## Summary\nNo changes made.\n\nPR_TITLE: x\n";
+  const r = gate(text);
+  assert.equal(r.exitCode, 0);
+  assert.equal(r.json.gate.status, "COMMENT");
+});
+
+test("kiro-action output: only a Summary / PR_TITLE trailer and no block fails closed", () => {
+  const r = gate("I updated the code.\n\n## Summary\nChanged orders.js.\n\nPR_TITLE: x\n");
+  assert.equal(r.exitCode, 2);
+  assert.equal(r.json.gate.status, "UNKNOWN");
+  assert.ok(r.md.includes(FOOTER));
+});
+
+test("the comment Mode line names kiro-action", () => {
+  const r = gate(wrap(review()));
+  assert.match(r.md, /\*\*Mode:\*\* kiro-action, headless, read-only/);
+});
+
 test("receipts list the rule files with sha256", () => {
   const r = gate(wrap(review()));
   const files = r.json.receipts.rules_files;
