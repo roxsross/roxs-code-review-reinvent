@@ -7,6 +7,9 @@
 #   branch before Kiro runs (rails). A PR cannot change the rules it is reviewed with.
 # - Output: one JSON block validated by scripts/review-gate.mjs against the rule catalog; the comment is
 #   rendered from JSON only. No valid JSON = UNKNOWN = red (fail-closed). Prose is never the verdict.
+# - Untrusted prompt input: kiro-action adds PR title, description and recent comments to the prompt.
+#   An enforced leak check discards the output (red) if it contains the Kiro API key.
+# - PATH: steps after Kiro drop the cached ~/.local/bin from PATH and run node by absolute path.
 # - Tokens: job `review` (Kiro) has contents: read only. Job `publish` has pull-requests: write, does not
 #   check out the PR, runs no PR code, and owns the final gate. Kiro never sees a write token.
 # - Trigger: pull_request (NOT pull_request_target). Fork PRs get no secrets; both jobs skip forks.
@@ -57,6 +60,16 @@ jobs:
         uses: actions/setup-node@v7.1.0
         with:
           node-version-file: .nvmrc
+
+      - name: Pin tool paths (before kiro-action)
+        # kiro-action restores ~/.local/bin from a cache and prepends it to PATH. Steps after Kiro use
+        # this PATH (without ~/.local/bin) and node by absolute path, so a cached binary cannot shadow them.
+        run: |
+          set -euo pipefail
+          NODE_BIN=$(command -v node)
+          SAFE_PATH=$(printf '%s' "$PATH" | tr ':' '\n' | grep -vxF "$HOME/.local/bin" | paste -sd: -)
+          { echo "NODE_BIN=$NODE_BIN"; echo "SAFE_PATH=$SAFE_PATH"; } >> "$GITHUB_ENV"
+          echo "node: $NODE_BIN ($("$NODE_BIN" --version))"
 
       - name: Collect diff and risk tier
         env:
@@ -120,9 +133,10 @@ jobs:
       - name: Check KIRO_API_KEY
         id: key
         env:
-          KIRO_API_KEY: ${{ secrets.KIRO_API_KEY }}
+          # A boolean only: the key value goes to kiro-action and the leak check, nowhere else.
+          HAS_KEY: ${{ secrets.KIRO_API_KEY != '' }}
         run: |
-          if [ -z "$KIRO_API_KEY" ]; then
+          if [ "$HAS_KEY" != "true" ]; then
             echo "::error::KIRO_API_KEY secret is not set. See README > Setup."
             exit 1
           fi
@@ -160,12 +174,14 @@ jobs:
 
       - name: Record Kiro CLI version (receipt)
         id: kiroversion
-        # kiro-action installs the latest stable CLI into ~/.local/bin and adds it to PATH.
+        # kiro-action installs the latest stable CLI into ~/.local/bin (the same binary that just ran).
         if: ${{ !cancelled() }}
         run: |
+          if [ -n "${SAFE_PATH:-}" ]; then export PATH="$SAFE_PATH"; fi
           V="unknown (kiro-action latest)"
-          if command -v kiro-cli >/dev/null 2>&1; then
-            OUT=$(timeout 20 kiro-cli --version 2>/dev/null | head -n1 | tr -cd '[:alnum:] ._()+-' | cut -c1-60) || true
+          K="$HOME/.local/bin/kiro-cli"
+          if [ -x "$K" ]; then
+            OUT=$(timeout 20 "$K" --version 2>/dev/null | head -n1 | tr -cd '[:alnum:] ._()+-' | cut -c1-60) || true
             if [ -n "$OUT" ]; then V="$OUT"; fi
           fi
           echo "Kiro CLI version: $V"
@@ -178,6 +194,7 @@ jobs:
           KIRO_OUTPUT: ${{ steps.kiro.outputs.kiro_output }}
         run: |
           set -euo pipefail
+          if [ -n "${SAFE_PATH:-}" ]; then export PATH="$SAFE_PATH"; fi
           if [ -n "$KIRO_OUTPUT" ]; then
             printf '%s\n' "$KIRO_OUTPUT" > .kiro-review/review.md
           else
@@ -195,6 +212,7 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set +e
+          if [ -n "${SAFE_PATH:-}" ]; then export PATH="$SAFE_PATH"; fi
           mkdir -p .kiro-review
           # Only files written in this step are published.
           rm -f .kiro-review/comment.md .kiro-review/review.json .kiro-review/gate.env
@@ -202,8 +220,11 @@ jobs:
             # Never run a gate script that was not restored from the base branch.
             echo "::error::Reviewer config was not restored from the base branch (outcome: ${RAILS_OUTCOME:-unknown})."
             CODE=3
+          elif [ -z "${NODE_BIN:-}" ] || [ ! -x "$NODE_BIN" ]; then
+            echo "::error::Pinned node binary is missing (NODE_BIN='${NODE_BIN:-}')."
+            CODE=3
           elif [ -f scripts/review-gate.mjs ]; then
-            node scripts/review-gate.mjs \
+            "$NODE_BIN" scripts/review-gate.mjs \
               --input .kiro-review/review.md \
               --out-dir .kiro-review \
               --steering-dir .kiro/steering \
@@ -237,6 +258,48 @@ jobs:
           printf 'EXIT_CODE=%s\nREVIEWER_CONFIG_CHANGED=%s\nRISK_TIER=%s\n' \
             "$CODE" "${REVIEWER_CONFIG_CHANGED:-false}" "${RISK_TIER:-UNKNOWN}" > .kiro-review/gate.env
           echo "exit_code=$CODE" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      - name: Secret leak check (enforced, fail-closed)
+        id: leak
+        # PR text and comments reach the prompt, and kiro-cli's env holds the key. Prompt text is not a
+        # control, so this step is: if any review file contains the key, nothing from Kiro is published.
+        # GitHub masks secrets in logs, not in API-posted comments or artifacts.
+        if: ${{ !cancelled() }}
+        env:
+          KIRO_API_KEY: ${{ secrets.KIRO_API_KEY }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set +e
+          if [ -n "${SAFE_PATH:-}" ]; then export PATH="$SAFE_PATH"; fi
+          mkdir -p .kiro-review
+          if [ -z "${KIRO_API_KEY:-}" ]; then
+            echo "No key configured; nothing to scan for."
+            exit 0
+          fi
+          # The pattern is read from a file descriptor, never passed as an argument or echoed.
+          grep -rqF -f <(printf '%s\n' "$KIRO_API_KEY") .kiro-review
+          RC=$?
+          if [ "$RC" -eq 1 ]; then
+            echo "Leak check passed: the key does not appear in the review output."
+            exit 0
+          fi
+          # 0 = key found, >1 = scan error. Both fail closed.
+          echo "::error::Secret leak check failed (grep exit $RC). Kiro output is discarded and nothing from it is published."
+          rm -f .kiro-review/review.md .kiro-review/review.json
+          printf '%s\n' \
+            "<!-- kiro-review -->" \
+            "## 🤖 Kiro review · ⚪ UNKNOWN · output discarded" \
+            "" \
+            "The review output contained the Kiro API key or could not be scanned (leak check, exit code 4). Nothing from it is published. Rotate the key and check the PR text and comments for prompt injection." \
+            "" \
+            "[Run log]($RUN_URL)" \
+            "" \
+            "---" \
+            "_This is evidence, not an approval. A person makes the merge decision._" \
+            > .kiro-review/comment.md
+          printf 'EXIT_CODE=4\nREVIEWER_CONFIG_CHANGED=%s\nRISK_TIER=%s\n' \
+            "${REVIEWER_CONFIG_CHANGED:-false}" "${RISK_TIER:-UNKNOWN}" > .kiro-review/gate.env
           exit 0
 
       - name: Upload review artifacts
@@ -298,6 +361,11 @@ jobs:
             echo "::error::Gate result is missing or garbled (review job result: ${REVIEW_RESULT:-unknown}). Treating as UNKNOWN."
           fi
           if [ ! -s kiro-review/comment.md ]; then
+            # A half-valid handoff (gate.env without its comment) is not evidence: fail closed.
+            if [ "$VALID" = "true" ]; then
+              echo "::error::gate.env is present but comment.md is missing or empty. Treating as UNKNOWN."
+            fi
+            VALID=false
             printf '%s\n' \
               "<!-- kiro-review -->" \
               "## 🤖 Kiro review · ⚪ UNKNOWN · no valid evidence" \
@@ -354,6 +422,9 @@ jobs:
               echo "Kiro review is evidence only (COMMENT or REQUEST_CHANGES). A person makes the merge decision." ;;
             1)
               echo "::error::Kiro found BLOCKER findings. See the PR comment. A person must review before merge."
+              FAIL=1 ;;
+            4)
+              echo "::error::Secret leak check failed: the review output contained the Kiro API key (or could not be scanned). Output discarded. Rotate the key."
               FAIL=1 ;;
             *)
               echo "::error::The AI review produced no valid evidence (UNKNOWN, gate exit '${GATE_EXIT}'). Treat this PR as not reviewed by AI."

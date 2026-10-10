@@ -36,7 +36,7 @@ Veredicto esperado: **BLOCK**, risk tier **HIGH**.
 
 Los tests pasan igual: ese es el punto. **El pipeline verde no valida decisiones.**
 
-Si el comentario dice ⚪ UNKNOWN, el check queda en rojo (fail-closed): la revisión no produjo evidencia válida.
+Si el comentario dice ⚪ UNKNOWN, el check queda en rojo (fail-closed): la revisión no produjo evidencia válida. Si dice "output discarded", la salida contenía la API key (control de fuga, exit 4): rotá la key y revisá el texto y los comentarios del PR.
 
 ## Plan B
 

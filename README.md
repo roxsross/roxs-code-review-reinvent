@@ -121,8 +121,9 @@ The Check column is the final gate in the `Kiro review · publish & gate` job:
 | `BLOCK` | 1 | red |
 | `UNKNOWN`: review step failed, no block, invalid JSON, unknown rule ID, severity mismatch, inconsistent verdict | 2 | red |
 | Gate config error | 3 | red |
+| Secret leak check: the output contained the Kiro API key (output discarded) | 4 | red |
 
-The publish job always posts the comment before its final gate fails. The gate is also red when the review job failed or was cancelled, or when `gate.env` is missing or garbled.
+The publish job always posts the comment before its final gate fails. The gate is also red when the review job failed or was cancelled, when `gate.env` is missing or garbled, or when `comment.md` is missing from the artifact.
 
 **Two jobs.** `Kiro review (read-only)` runs kiro-action and the gate with `contents: read` only. `Kiro review · publish & gate` downloads the artifact, posts the comment with `pull-requests: write`, and runs the final gate. It does not check out the PR and runs no PR code, so Kiro and the write token never share a job.
 
@@ -146,7 +147,8 @@ Model availability depends on your account. Validate each `modelId` before you r
 - Fork PRs do not receive secrets. Both Kiro jobs are skipped for forks.
 - Two tokens: the `review` job (where Kiro runs) can only read contents. Only the `publish` job can write PR comments, and it never checks out or runs PR code.
 - `kirodotdev-labs/kiro-action` is pinned by full commit SHA. GitHub-owned actions are pinned by version tag.
-- kiro-action adds the PR title, description and recent comments to the prompt. The review prompt treats them as untrusted data.
+- kiro-action adds the PR title, description and recent comments to the prompt, so anyone who can comment controls part of it. The review prompt treats them as untrusted data, and an enforced step backs that up: if any review file contains the `KIRO_API_KEY` value, the output is discarded and the check is red (exit 4). The key is read from a file descriptor, never echoed. The presence check only sees a boolean.
+- kiro-action restores `~/.local/bin` from a cache and prepends it to `PATH`. Steps after Kiro drop that directory from `PATH` and run `node` by absolute path (captured before the action). The remaining control for cache poisoning is CODEOWNERS + branch protection on the workflow file.
 - `.kiro-review/` is reset after checkout, so files a PR commits there are never published. The artifact uses `include-hidden-files: true` because the folder is hidden.
 - The reviewer config is always taken from the base branch. If a PR changes it, the job fails until a CODEOWNER reviews it: the reviewer must not review changes to its own rules.
 - A PR can still edit `.github/workflows/kiro-review.yml`, and GitHub runs the PR's copy. The guard, CODEOWNERS and branch protection are the control for that.
