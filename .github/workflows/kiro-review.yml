@@ -401,7 +401,8 @@ jobs:
 
       - name: Final gate (fail-closed)
         # A failing check makes the risk visible. With branch protection, a person must decide.
-        if: ${{ !cancelled() }}
+        # always(): a cancelled run must end red, never as a skipped (green-looking) gate.
+        if: always()
         env:
           REVIEW_RESULT: ${{ needs.review.result }}
           GATE_VALID: ${{ steps.result.outputs.valid }}
