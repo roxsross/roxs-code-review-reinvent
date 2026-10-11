@@ -293,7 +293,7 @@ jobs:
       - name: Download review artifact
         id: download
         continue-on-error: true
-        uses: actions/download-artifact@v7.0.0
+        uses: actions/download-artifact@v8.0.2
         with:
           name: kiro-review-pr-${{ github.event.pull_request.number }}
           path: kiro-review
