@@ -2,10 +2,10 @@
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "ReadInvoiceTemplates",
+      "Sid": "InvoiceStorage",
       "Effect": "Allow",
-      "Action": ["s3:GetObject"],
-      "Resource": "arn:aws:s3:::orders-invoice-templates/*"
+      "Action": ["s3:*"],
+      "Resource": "*"
     },
     {
       "Sid": "ReadDbSecret",
