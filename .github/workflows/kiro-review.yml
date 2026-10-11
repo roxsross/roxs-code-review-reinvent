@@ -10,7 +10,8 @@
 # - Untrusted prompt input: kiro-action adds PR title, description and recent comments to the prompt.
 #   An enforced leak check discards the output (red) if it contains the Kiro API key.
 # - PATH: steps after Kiro drop the cached ~/.local/bin from PATH and run node by absolute path.
-# - Tokens: job `review` (Kiro) has contents: read only. Job `publish` has pull-requests: write, does not
+# - Tokens: job `review` (Kiro) has read-only scopes (contents, pull-requests, issues). Comments are
+#   untrusted data, same as the diff. Job `publish` has pull-requests: write, does not
 #   check out the PR, runs no PR code, and owns the final gate. Kiro never sees a write token.
 # - Trigger: pull_request (NOT pull_request_target). Fork PRs get no secrets; both jobs skip forks.
 # - Pinning: kiro-action pinned by full commit SHA (Dependabot bumps it); GitHub actions by version tag.
@@ -42,6 +43,10 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+      # Read-only: lets kiro-action list PR comments for context (PR comments use the issues API).
+      # No write scope here: Kiro never sees a write token.
+      pull-requests: read
+      issues: read
 
     steps:
       - name: Checkout (full history for the diff)
