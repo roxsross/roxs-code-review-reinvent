@@ -60,9 +60,13 @@ flowchart LR
 | `.kiro/workflows/pr-review.yaml` | Two reviewers, two models, one aggregator |
 | `.github/kiro/review-prompt.md` | The headless review prompt |
 | `.github/workflows/kiro-review.yml` | Two jobs: `review` (kiro-action + gate, read-only token) and `publish` (comment + final gate) |
-| `.github/workflows/ci.yml` | Lint and tests |
+| `.github/workflows/ci.yml` | Lint, tests and offline eval |
 | `scripts/review-gate.mjs` | Fail-closed gate: validates the JSON, renders the comment, writes receipts |
 | `test/review-gate.test.js` | Unit tests for the gate |
+| `eval/golden/` | Hand-labeled answer keys: `hidden-risk` (demo PR, expected `BLOCK`) and `clean` (expected `COMMENT`) |
+| `eval/samples/` | **Synthetic** reviewer outputs (good / fooled / partial / clean) for offline scoring, not real model results |
+| `scripts/eval-reviewer.mjs` | Scores a reviewer output against a golden set: recall, precision, verdict |
+| `test/eval-reviewer.test.js` | Unit tests for the scorer and the golden-set drift guard |
 | `demo/hidden-risk/` | Files for the demo PR, including weakened tests in `demo/hidden-risk/test/` (tests stay green) |
 | `scripts/open-demo-pr.sh` | Opens the demo PR |
 | `scripts/reset-demo.sh` | Closes it so you can run the demo again |
@@ -132,6 +136,13 @@ The publish job always posts the comment before its final gate fails. The gate i
 **Base-branch rules (rails).** After the diff is collected, the job restores `.kiro/`, `.github/kiro/`, `scripts/review-gate.mjs` and every `AGENTS.md` from the PR's base commit. Files the PR added there are removed. The diff and the app code are still the PR version.
 
 **Reviewer-config guard.** If a PR changes `.kiro/`, `.github/kiro/`, `.github/workflows/kiro-review.yml`, `scripts/review-gate.mjs` or any `AGENTS.md`, the review still runs with base rules and the final gate in the publish job **fails**: a CODEOWNER must review the change. Dependabot PRs that bump actions in `kiro-review.yml` are red by design for the same reason.
+
+## Who reviews the reviewer? (eval)
+
+The gate checks that the review is well-formed. The eval checks that it is **right**. `eval/golden/hidden-risk/expected.json` is a hand-labeled answer key for the demo PR (9 expected findings, 7 must-find, verdict `BLOCK`). `scripts/eval-reviewer.mjs` scores a reviewer output against it: must-find recall, blocker recall, precision, severity agreement and verdict match. It fails when a must-find BLOCKER is missed, the verdict is wrong, or precision drops below 0.5 (flooding findings does not help).
+
+- `npm run eval` scores `eval/samples/good.md` offline (CI runs it too). The samples in `eval/samples/` are **synthetic, hand-written outputs, not real model results**.
+- To score a real run, download the `kiro-review-pr-N` artifact and pass it with `--input`. See [eval/README.md](eval/README.md).
 
 ## Two reviewers with Kiro Workflows
 

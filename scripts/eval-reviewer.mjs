@@ -141,10 +141,11 @@ const eligible = (e, r) => isPlainObject(r) && r.rule_id === e.rule_id && normFi
 
 /**
  * One-to-one maximum bipartite matching (Kuhn's augmenting paths).
- * Expected in golden order, candidates in report order → deterministic.
+ * Expected in golden order; candidates nearest to the golden line first, then report order → deterministic.
  */
 export function matchFindings(expected, reported, catalog = null) {
-  const edges = expected.map((e) => reported.map((r, j) => (eligible(e, r) ? j : -1)).filter((j) => j >= 0));
+  const edges = expected.map((e) => reported.map((r, j) => (eligible(e, r) ? j : -1)).filter((j) => j >= 0)
+    .sort((a, b) => Math.abs(reported[a].line - e.line) - Math.abs(reported[b].line - e.line) || a - b));
   const owner = new Array(reported.length).fill(-1); // reported index → expected index
   const augment = (i, seen) => {
     for (const j of edges[i]) {

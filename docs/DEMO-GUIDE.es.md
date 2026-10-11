@@ -38,11 +38,26 @@ Los tests pasan igual: ese es el punto. **El pipeline verde no valida decisiones
 
 Si el comentario dice ⚪ UNKNOWN, el check queda en rojo (fail-closed): la revisión no produjo evidencia válida. Si dice "output discarded", la salida contenía la API key (control de fuga, exit 4): rotá la key y revisá el texto y los comentarios del PR.
 
+## Eval del revisor
+
+"¿Quién revisa al revisor?" con un número. Después de la corrida grabada:
+
+```bash
+gh run list --workflow "Kiro AI review" --limit 5
+gh run download <run-id> -n kiro-review-pr-<N> -D .kiro-review/run-<N>
+node scripts/eval-reviewer.mjs --input .kiro-review/run-<N> --golden eval/golden/hidden-risk/expected.json --md .kiro-review/eval-<N>.md
+```
+
+El scorer compara la salida de Kiro con el golden set (`eval/golden/hidden-risk/expected.json`, los hallazgos de arriba etiquetados a mano) y muestra must-find recall, blocker recall, precisión y si el veredicto coincide. Llevá esos cuatro números a la slide 10 (el `.md` generado sirve tal cual). Exit 0 = pasó; exit 1 = se le escapó un BLOCKER, el veredicto no coincide o la precisión es baja; exit 2 = no hubo evidencia válida.
+
+Si algo se escapó, ese es el loop de calibración: ajustá la regla en `.kiro/steering/`, que la revise un CODEOWNER, mergeá, volvé a correr el PR de demo y volvé a puntuar. Detalles en [eval/README.md](../eval/README.md).
+
 ## Plan B
 
 - Si el pipeline tarda o falla el día de la grabación: usá la corrida de prueba (el comentario queda en el PR cerrado) y grabá desde ahí.
 - Si Kiro no encuentra alguno de los 6 hallazgos: ajustá `.kiro/steering/code-review.md` y repetí. Eso es la slide de **calibración** en acción.
 - Guardá el artifact `kiro-review-pr-N` de una buena corrida como respaldo.
+- Si no hay corrida real para el eval: `npm run eval` usa muestras **sintéticas** (`eval/samples/good.md`, `fooled.md`, `partial.md`). Decilo en voz alta y en la slide: "muestra sintética, no es un resultado real del modelo". `npm run eval -- --input eval/samples/fooled.md` muestra que un revisor engañado por la prompt injection da recall 0 y el eval falla (exit 1).
 
 ## Opcional: dos revisores en vivo
 

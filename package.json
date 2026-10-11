@@ -8,7 +8,8 @@
   "scripts": {
     "start": "node src/server.js",
     "test": "node --test test/*.test.js",
-    "lint": "for f in src/*.js scripts/*.mjs test/*.js demo/hidden-risk/src/*.js demo/hidden-risk/test/*.js; do node --check \"$f\" || exit 1; done"
+    "lint": "for f in src/*.js scripts/*.mjs test/*.js demo/hidden-risk/src/*.js demo/hidden-risk/test/*.js; do node --check \"$f\" || exit 1; done",
+    "eval": "node scripts/eval-reviewer.mjs --input eval/samples/good.md --golden eval/golden/hidden-risk/expected.json"
   },
   "license": "MIT"
 }
