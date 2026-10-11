@@ -84,4 +84,4 @@ node scripts/eval-reviewer.mjs --input .kiro-review/run-<N> --golden eval/golden
 2. Change the rule or its guidance in `.kiro/steering/`. That PR is red by design (reviewer-config guard): a CODEOWNER reviews it.
 3. Merge, re-run the demo PR (`scripts/reset-demo.sh`, then `scripts/open-demo-pr.sh`), download, score, compare.
 
-The eval never calls Kiro or any model. It is offline and deterministic, so CI runs it on every push (`npm run eval`).
+The eval never calls Kiro or any model. It is offline and deterministic, so CI runs it on every PR and every push to `master` (`npm run eval`).
