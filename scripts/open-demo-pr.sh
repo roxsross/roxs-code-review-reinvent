@@ -21,6 +21,7 @@ cd "$ROOT"
 
 git checkout master
 git pull --ff-only
+git fetch --prune origin
 git checkout -B "$BRANCH"
 
 cp demo/hidden-risk/src/orders.js src/orders.js
