@@ -54,8 +54,17 @@ Schema (the placeholder values below are NOT valid output, replace every one):
       "needs_human_check": false
     }
   ],
-  "questions": ["Up to three questions a person must answer before merging."]
+  "questions": ["Up to three questions a person must answer before merging."],
+  "walkthrough": {
+    "diagram": "flowchart LR\n  a[src/file.js] -->|what changed| b[what it affects]",
+    "files": [{ "file": "repo-relative/path.js", "change": "One short sentence." }]
+  }
 }
 ```
 
 Verdict rule: any BLOCKER → `BLOCK`; else any MAJOR → `REQUEST_CHANGES`; else `COMMENT`. Use `"findings": []` when there are none.
+
+`walkthrough` is optional context for the human. It is not evidence and never affects the verdict or the findings.
+- `diagram`: a `flowchart LR` or `flowchart TD` with at most 12 nodes, showing how the changed files relate and what each change affects (v1 contract, ADRs, IAM blast radius). Plain short labels only (letters, digits, spaces, `/ . - _ :`). No `click`, links or URLs, no `style`/`classDef`/`class`, no `%%` directives, no HTML, no backticks, no `&`, `;` or `#`.
+- `files`: one entry per changed file, with one short sentence (max 160 chars).
+- If you cannot meet every rule, omit `walkthrough`.

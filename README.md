@@ -115,6 +115,7 @@ Reset and run again:
 2. **JSON block.** The reviewer is read-only, so it prints its result to stdout: one JSON object between a line `<<<KIRO_REVIEW_JSON` and a line `KIRO_REVIEW_JSON>>>`. The gate uses the **last** block, so a fake verdict quoted earlier (for example from the diff) cannot win.
 3. **Validation.** Every `rule_id` must exist in the catalog with the same severity. The verdict must match the findings (any BLOCKER → `BLOCK`, else any MAJOR → `REQUEST_CHANGES`, else `COMMENT`). `APPROVE` is rejected.
 4. **Receipts.** The gate writes `.kiro-review/review.json` (validated review, errors, Kiro CLI version, sha256 of each rule file and the prompt, base/head SHA) and renders `.kiro-review/comment.md` from the JSON only. Both are uploaded as the run artifact, with `gate.env` (exit code, reviewer-config flag, risk tier) for the publish job.
+5. **Walkthrough (optional).** The reviewer may add a Mermaid diagram and a file table. The gate keeps them only if they pass an allowlist: a `flowchart`/`graph` header, plain-label characters, no `click`, links, styles, directives, HTML or backticks, caps on size, lines, nodes and label length, and repo-relative paths. Otherwise the walkthrough is dropped with a note in the comment and `walkthrough_dropped` in `review.json`. It is shown as AI context and never changes validity, verdict or exit code.
 
 The Check column is the final gate in the `Kiro review · publish & gate` job:
 

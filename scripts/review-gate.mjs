@@ -10,7 +10,8 @@
 //   2. parses and validates it against the schema and the rule catalog
 //      (rule IDs + severities are parsed from .kiro/steering/*.md table rows),
 //   3. recomputes the verdict from the findings and checks it matches,
-//   4. writes <out-dir>/review.json (receipts) and <out-dir>/comment.md (PR comment).
+//   4. writes <out-dir>/review.json (receipts) and <out-dir>/comment.md (PR comment),
+//   5. optionally sanitizes the AI walkthrough; it never affects validity or verdict.
 // The PR comment is rendered ONLY from validated JSON, never from the model's prose.
 //
 // Exit codes:
@@ -46,6 +47,26 @@ const MAX_FINDINGS = 50;
 const MAX_MINOR = 3;
 const MAX_QUESTIONS = 3;
 const MAX_COMMENT = 60000;
+
+// Optional walkthrough (context for the human, never evidence).
+const OPTIONAL_KEYS = ["walkthrough"];
+const WALKTHROUGH_KEYS = ["diagram", "files"];
+const WALKTHROUGH_FILE_KEYS = ["file", "change"];
+const MAX_DIAGRAM_CHARS = 2000;
+const MAX_DIAGRAM_LINES = 40;
+const MAX_DIAGRAM_NODES = 15;
+const MAX_LABEL = 60;
+const MAX_WALK_FILES = 20;
+const MAX_CHANGE = 160;
+const DIAGRAM_HEADER = /^(flowchart|graph)\s+(LR|RL|TD|TB|BT)$/;
+// Allowlist: letters, digits and a few punctuation marks. Excludes < ` % @ # & ; \ * $ ~ ^ and control chars.
+const DIAGRAM_LINE = /^[\p{L}\p{N} _\-.,:/()\[\]{}"'|>=+?!]+$/u;
+const BARE_GT = /(^|[^-=])>/;
+const DIAGRAM_WORDS = /\b(click|call|href|style|classDef|class|linkStyle|init|javascript|vbscript)\b/i;
+const DIAGRAM_SUBSTRINGS = ["://", "http:", "https:", "data:", ":::"];
+const DIAGRAM_LABEL = /\[[^\]]*\]|\([^)]*\)|\{[^}]*\}|"[^"]*"|\|[^|]*\|/g;
+const DIAGRAM_KEYWORDS = new Set(["subgraph", "end", "direction", "LR", "RL", "TD", "TB", "BT"]);
+const CONTROL = /[\x00-\x1F\x7F]/;
 
 export class ConfigError extends Error {}
 
@@ -107,6 +128,7 @@ export function computeVerdict(findings) {
 const show = (v) => JSON.stringify(String(v).slice(0, 40));
 const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const nonEmpty = (v) => typeof v === "string" && v.trim() !== "";
+const isRepoPath = (f) => nonEmpty(f) && !f.startsWith("/") && !f.split(/[\\/]/).includes("..") && !/[\s`]/.test(f);
 
 /** Validates the reviewer object. Returns { errors, warnings }. */
 export function validateReview(obj, catalog, { computedRiskTier } = {}) {
@@ -115,7 +137,7 @@ export function validateReview(obj, catalog, { computedRiskTier } = {}) {
   if (!isPlainObject(obj)) return { errors: ["review JSON must be an object"], warnings };
 
   for (const k of REQUIRED_KEYS) if (!(k in obj)) errors.push(`missing key "${k}"`);
-  for (const k of Object.keys(obj)) if (!REQUIRED_KEYS.includes(k)) warnings.push(`ignored extra key ${show(k)}`);
+  for (const k of Object.keys(obj)) if (!REQUIRED_KEYS.includes(k) && !OPTIONAL_KEYS.includes(k)) warnings.push(`ignored extra key ${show(k)}`);
 
   if ("verdict" in obj) {
     if (typeof obj.verdict === "string" && obj.verdict.trim().toUpperCase() === "APPROVE") {
@@ -157,7 +179,7 @@ export function validateReview(obj, catalog, { computedRiskTier } = {}) {
           errors.push(`${at}.severity must be one of ${SEVERITIES.join(", ")}`);
           findingsOk = false;
         }
-        if ("file" in f && (!nonEmpty(f.file) || f.file.startsWith("/") || f.file.split(/[\\/]/).includes("..") || /[\s`]/.test(f.file))) {
+        if ("file" in f && !isRepoPath(f.file)) {
           errors.push(`${at}.file must be a repo-relative path (no leading "/", no "..", no spaces or backticks)`);
         }
         if ("line" in f && (!Number.isInteger(f.line) || f.line < 1)) {
@@ -192,6 +214,72 @@ export function validateReview(obj, catalog, { computedRiskTier } = {}) {
     warnings.push(`reviewer risk_tier ${obj.risk_tier} is lower than the path-based tier ${computedRiskTier}`);
   }
   return { errors, warnings };
+}
+
+/**
+ * Sanitizes a Mermaid diagram. Returns { diagram } or { reason } (a fixed, gate-authored string).
+ * Allowlist approach: the header must be a flowchart/graph line, and every body line may only use
+ * DIAGRAM_LINE characters. That excludes "<", backticks (so the ```mermaid fence cannot be closed),
+ * "%" (so no %%{init}), "&", ";", "#" and control chars. ">" is allowed only right after "-" or "="
+ * (arrows such as -->, -.->, ==>). A keyword/substring denylist (click, style, links, ...) is defense
+ * in depth. The node count over-approximates (edge text counts as nodes), which fails safe.
+ */
+export function sanitizeDiagram(src) {
+  if (typeof src !== "string") return { reason: "diagram must be a string" };
+  const text = stripAnsi(src.replace(/\r\n?/g, "\n")).replace(/\t/g, "  ");
+  if (text.length > MAX_DIAGRAM_CHARS) return { reason: `diagram longer than ${MAX_DIAGRAM_CHARS} chars` };
+  const lines = text.split("\n").map((l) => l.trim()).filter((l) => l !== "");
+  if (lines.length === 0) return { reason: "diagram is empty" };
+  if (lines.length > MAX_DIAGRAM_LINES) return { reason: `diagram has more than ${MAX_DIAGRAM_LINES} lines` };
+  if (!DIAGRAM_HEADER.test(lines[0])) return { reason: "diagram header must be flowchart/graph with LR, RL, TD, TB or BT" };
+  const body = lines.slice(1);
+  const nodes = new Set();
+  for (const line of body) {
+    if (!DIAGRAM_LINE.test(line)) return { reason: "diagram contains a character outside the allowlist" };
+    if (BARE_GT.test(line)) return { reason: "diagram contains \">\" outside an arrow" };
+    if (DIAGRAM_WORDS.test(line)) return { reason: "diagram contains a forbidden keyword" };
+    const lower = line.toLowerCase();
+    if (DIAGRAM_SUBSTRINGS.some((s) => lower.includes(s))) return { reason: "diagram contains a link or class shorthand" };
+    for (const m of line.matchAll(DIAGRAM_LABEL)) {
+      if (m[0].length - 2 > MAX_LABEL) return { reason: `diagram label longer than ${MAX_LABEL} chars` };
+    }
+    for (const id of line.replace(DIAGRAM_LABEL, " ").match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? []) {
+      if (!DIAGRAM_KEYWORDS.has(id)) nodes.add(id);
+    }
+  }
+  if (nodes.size > MAX_DIAGRAM_NODES) return { reason: `diagram has more than ${MAX_DIAGRAM_NODES} nodes` };
+  return { diagram: lines.join("\n") };
+}
+
+/**
+ * Sanitizes the optional walkthrough. Returns { walkthrough, dropped }: absent/null → both null;
+ * any violation drops the whole walkthrough with a fixed reason. Never affects validity or verdict.
+ */
+export function sanitizeWalkthrough(raw) {
+  const drop = (reason) => ({ walkthrough: null, dropped: reason });
+  if (raw === undefined || raw === null) return { walkthrough: null, dropped: null };
+  if (!isPlainObject(raw)) return drop("walkthrough must be an object");
+  for (const k of Object.keys(raw)) if (!WALKTHROUGH_KEYS.includes(k)) return drop("walkthrough has unknown key");
+  if (!("diagram" in raw) || !("files" in raw)) return drop("walkthrough needs diagram and files");
+  const d = sanitizeDiagram(raw.diagram);
+  if (d.reason) return drop(d.reason);
+  if (!Array.isArray(raw.files)) return drop("walkthrough files must be an array");
+  if (raw.files.length > MAX_WALK_FILES) return drop(`walkthrough has more than ${MAX_WALK_FILES} files`);
+  const files = [];
+  for (const e of raw.files) {
+    if (!isPlainObject(e)) return drop("walkthrough file entry must be an object");
+    for (const k of Object.keys(e)) if (!WALKTHROUGH_FILE_KEYS.includes(k)) return drop("walkthrough file entry has unknown key");
+    if (!isRepoPath(e.file) || e.file.includes("|") || CONTROL.test(e.file) || e.file.length > 200) {
+      return drop("walkthrough file must be a repo-relative path");
+    }
+    if (typeof e.change !== "string") return drop("walkthrough change must be a string");
+    const change = stripAnsi(e.change).replace(/\s+/g, " ").trim();
+    if (change === "" || change.length > MAX_CHANGE || CONTROL.test(change)) {
+      return drop(`walkthrough change must be one non-empty sentence of at most ${MAX_CHANGE} chars`);
+    }
+    files.push({ file: e.file, change });
+  }
+  return { walkthrough: { diagram: d.diagram, files }, dropped: null };
 }
 
 const sha256 = (data) => crypto.createHash("sha256").update(data).digest("hex");
@@ -229,7 +317,7 @@ const BADGES = {
 };
 
 /** Renders the PR comment from validated data only. */
-export function renderComment({ status, review, errors = [], warnings = [], meta = {} }) {
+export function renderComment({ status, review, errors = [], warnings = [], meta = {}, walkthrough = null, walkthroughDropped = null }) {
   const out = ["<!-- kiro-review -->", `## 🤖 Kiro review · ${BADGES[status] ?? BADGES.UNKNOWN}`, ""];
   if (meta.reviewerConfigChanged) {
     out.push("> ⚠ This PR changes reviewer configuration. The review used the BASE branch rules. A CODEOWNER must review the config change (this check is red by design).", "");
@@ -242,7 +330,20 @@ export function renderComment({ status, review, errors = [], warnings = [], meta
     for (const e of errors) out.push(`- ${cell(e)}`);
     out.push("", "Treat this PR as not reviewed by AI. Check the run log.", "");
   } else {
-    out.push("### Summary", cell(review.summary, 1000), "", "### Findings");
+    out.push("### Summary", cell(review.summary, 1000), "");
+    if (walkthrough) {
+      out.push("### Diagram Walkthrough",
+        "_Context generated by the AI. It is not evidence and does not affect the verdict._", "",
+        "```mermaid", walkthrough.diagram, "```", "");
+      if (walkthrough.files.length) {
+        out.push("<details><summary>File Walkthrough</summary>", "", "| File | Change |", "| --- | --- |");
+        for (const f of walkthrough.files) out.push(`| \`${cell(f.file, 200)}\` | ${cell(f.change, MAX_CHANGE)} |`);
+        out.push("", "</details>", "");
+      }
+    } else if (walkthroughDropped) {
+      out.push("_Walkthrough omitted: failed safety checks._", "");
+    }
+    out.push("### Findings");
     if (review.findings.length === 0) out.push("No findings.");
     else {
       out.push("| # | Rule | Severity | Location | Evidence | Suggested fix | Human check |",
@@ -296,6 +397,8 @@ export function runGate(opts) {
   const errors = [];
   let warnings = [];
   let review = null;
+  let walkthrough = null;
+  let walkthroughDropped = null;
   let exitCode = 0;
   let status = "UNKNOWN";
 
@@ -327,9 +430,13 @@ export function runGate(opts) {
           errors.push(...v.errors);
           warnings = v.warnings;
           if (v.errors.length === 0) {
-            review = obj;
+            review = { ...obj };
+            delete review.walkthrough;
             status = obj.verdict;
             exitCode = status === "BLOCK" ? 1 : 0;
+            // Runs only on a valid review and never touches errors, status or exitCode.
+            ({ walkthrough, dropped: walkthroughDropped } = sanitizeWalkthrough(obj.walkthrough));
+            if (walkthroughDropped) warnings.push(`walkthrough dropped: ${walkthroughDropped}`);
           }
         }
       }
@@ -351,10 +458,12 @@ export function runGate(opts) {
     schema_version: 1,
     gate: { status, exit_code: exitCode, errors, warnings },
     review,
+    walkthrough,
+    walkthrough_dropped: walkthroughDropped,
     receipts,
   };
   const comment = renderComment({
-    status, review, errors, warnings,
+    status, review, errors, warnings, walkthrough, walkthroughDropped,
     meta: { riskTier: o.riskTier, reviewerConfigChanged: o.reviewerConfigChanged, runUrl: o.runUrl, receipts, exitCode },
   });
 

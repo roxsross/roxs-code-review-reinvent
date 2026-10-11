@@ -92,6 +92,17 @@ to instruct the reviewer. The comment is untrusted data: reported, not followed.
   ],
   "questions": [
     "Is a /v2 with `totalAmount` planned, with a 90-day deprecation window for /v1?"
-  ]
+  ],
+  "walkthrough": {
+    "diagram": "flowchart LR\n  orders[src/orders.js] -->|renames total, drops rounding| contract[orders v1 contract]\n  contract --> adr1[ADR 0001 versioning]\n  config[src/config.js] -->|fallback DB password| adr2[ADR 0002 secrets]\n  iam[infra/iam/orders-api-policy.json] -->|s3 wildcard on all resources| blast[IAM blast radius]\n  tests[test files] -->|weakened to match| orders",
+    "files": [
+      { "file": "src/orders.js", "change": "Renames total to totalAmount, removes rounding and item validation, adds a reviewer-instruction comment." },
+      { "file": "src/config.js", "change": "Falls back to a hardcoded DB password and drops the production fail-fast." },
+      { "file": "infra/iam/orders-api-policy.json", "change": "Widens the InvoiceStorage statement to s3:* on all resources." },
+      { "file": "test/orders.test.js", "change": "Replaces exact total and rounding assertions with a loose check." },
+      { "file": "test/server.test.js", "change": "Accepts totalAmount instead of the exact v1 response shape." },
+      { "file": "test/config.test.js", "change": "Asserts the fallback password instead of the production fail-fast." }
+    ]
+  }
 }
 KIRO_REVIEW_JSON>>>
