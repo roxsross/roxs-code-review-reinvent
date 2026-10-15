@@ -1,28 +1,7 @@
 #!/usr/bin/env node
-// eval-reviewer.mjs · "Who reviews the reviewer?" with a number.
-//
-// Scores one AI reviewer output against a hand-labeled golden set (eval/golden/<case>/expected.json)
-// and reports must-find recall, blocker recall, precision, severity agreement and verdict match.
-//
-// Input: a Kiro output file (review.md, the JSON block between `<<<KIRO_REVIEW_JSON` and
-// `KIRO_REVIEW_JSON>>>`), a gate report (review.json written by review-gate.mjs), or a directory
-// holding one of them (the downloaded `kiro-review-pr-N` artifact). Parsing and validation reuse
-// scripts/review-gate.mjs, so the scorer accepts exactly what the production gate accepts.
-//
-// Matching: a reported finding matches an expected one when rule_id is equal AND file is equal
-// AND line is inside the expected line_range. Matching is one-to-one (maximum bipartite matching):
-// duplicates count once, every extra non-MINOR finding lowers precision. Same rule + file with the
-// line outside the range is a near miss: listed for the human, never scored as a match.
-// MINOR findings are style notes: excluded from precision, listed as unscored.
-//
-// Exit codes:
-//   0  all thresholds pass
-//   1  scored, a threshold failed (blocker recall, must-find recall, precision) or verdict mismatch
-//   2  no valid evidence: missing/empty input, no block, invalid JSON, gate report without review,
-//      or the review fails validateReview (scored best-effort, still 2)
-//   3  config error: bad CLI args, unreadable catalog, invalid golden set
-//
-// Offline and deterministic: never calls Kiro or any model. Zero dependencies: Node 24 built-ins only.
+// eval-reviewer.mjs · scores a reviewer output against a golden set (eval/golden/<case>/expected.json).
+// Match = same rule_id + file + line in range, one-to-one. Offline: never calls a model.
+// Exit: 0 pass · 1 threshold or verdict failed · 2 no valid evidence · 3 config error.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -45,7 +24,6 @@ const normFile = (f) => (typeof f === "string" ? f.replace(/^\.\//, "") : f);
 const isRepoPath = (f) => nonEmpty(f) && !f.startsWith("/") && !f.split(/[\\/]/).includes("..") && !/[\s`]/.test(f);
 const ratio = (matched, total) => ({ matched, total, ratio: total === 0 ? null : matched / total });
 
-/** Loads and validates a golden set against the rule catalog. Throws ConfigError. */
 export function loadGolden(file, catalog) {
   let g;
   try {
@@ -139,10 +117,7 @@ export function readReviewInput(input) {
 const eligible = (e, r) => isPlainObject(r) && r.rule_id === e.rule_id && normFile(r.file) === e.file &&
   Number.isInteger(r.line) && e.line_range[0] <= r.line && r.line <= e.line_range[1];
 
-/**
- * One-to-one maximum bipartite matching (Kuhn's augmenting paths).
- * Expected in golden order; candidates nearest to the golden line first, then report order → deterministic.
- */
+// One-to-one bipartite matching (Kuhn), deterministic order.
 export function matchFindings(expected, reported, catalog = null) {
   const edges = expected.map((e) => reported.map((r, j) => (eligible(e, r) ? j : -1)).filter((j) => j >= 0)
     .sort((a, b) => Math.abs(reported[a].line - e.line) - Math.abs(reported[b].line - e.line) || a - b));
@@ -178,7 +153,6 @@ export function matchFindings(expected, reported, catalog = null) {
   return { pairs, unmatchedReported, nearMisses };
 }
 
-/** Scores a reviewer object against a golden set. */
 export function scoreReview(review, golden, { catalog, valid = true } = {}) {
   const reported = isPlainObject(review) && Array.isArray(review.findings) ? review.findings : [];
   const expected = golden.findings;
@@ -253,7 +227,6 @@ const checkThreshold = (name, value) => {
 };
 const pct = (m) => (m.ratio === null ? "n/a" : `${Math.round(m.ratio * 100)}%`);
 
-/** Loads catalog + golden, reads and validates the input, scores, applies thresholds. */
 export function evaluate(opts) {
   const o = { steeringDir: ".kiro/steering", minBlockerRecall: 1, minRecall: 0, minPrecision: 0.5, ...opts };
   let catalog;
@@ -324,7 +297,6 @@ export function evaluate(opts) {
   return { exitCode, report, golden };
 }
 
-/** Per-expected-finding rows for the table and the markdown summary. */
 function rows(report, golden) {
   const found = new Map(report.matched.map((x) => [x.id, x.reported_line]));
   return golden.findings.map((e) => ({
@@ -340,7 +312,6 @@ const listLine = (items, fmt) => (items.length ? items.map(fmt).join("; ") : "no
 const fmtUnexpected = (u) => `${u.rule_id ?? "?"} ${u.file ?? "?"}:${u.line ?? "?"} (${u.reason})`;
 const fmtNear = (n) => `${n.id} reported at line ${n.reported_line}, expected ${n.expected_range[0]}-${n.expected_range[1]}`;
 
-/** Plain-text table for stdout. */
 export function renderTable(report, golden) {
   if (report.exit_code === 3) return `Who reviews the reviewer? · config error\n${report.errors.join("\n")}\n`;
   const m = report.metrics;
@@ -410,7 +381,6 @@ export function renderMarkdown(report, golden) {
   return out.join("\n") + "\n";
 }
 
-/** CLI wrapper. */
 export function main(argv = process.argv.slice(2)) {
   let values;
   try {

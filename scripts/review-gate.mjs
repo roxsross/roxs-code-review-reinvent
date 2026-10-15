@@ -1,29 +1,8 @@
 #!/usr/bin/env node
-// review-gate.mjs · fail-closed gate for the headless Kiro review.
-//
-// The reviewer runs through kirodotdev-labs/kiro-action, read-only (--trust-tools=read,grep),
-// so it cannot write files. It prints its result as ONE JSON block between a line
-// `<<<KIRO_REVIEW_JSON` and a line `KIRO_REVIEW_JSON>>>`. The workflow saves the action's
-// `kiro_output` (ANSI-stripped stdout, then stderr appended after it) to the input file;
-// text after the closing marker is ignored. This script:
-//   1. takes the LAST marker-delimited block from the cleaned output,
-//   2. parses and validates it against the schema and the rule catalog
-//      (rule IDs + severities are parsed from .kiro/steering/*.md table rows),
-//   3. recomputes the verdict from the findings and checks it matches,
-//   4. writes <out-dir>/review.json (receipts) and <out-dir>/comment.md (PR comment),
-//   5. optionally sanitizes the AI walkthrough; it never affects validity or verdict.
-// The PR comment is rendered ONLY from validated JSON, never from the model's prose.
-//
-// Exit codes:
-//   0  valid review, verdict COMMENT or REQUEST_CHANGES
-//      (REQUEST_CHANGES does NOT fail the check: MAJOR findings are shown as evidence,
-//       branch protection and the human reviewer decide)
-//   1  valid review, verdict BLOCK
-//   2  no valid evidence (UNKNOWN): review step failed, missing input, missing block,
-//      invalid JSON, schema violation, unknown rule ID, severity mismatch, inconsistent verdict
-//   3  gate configuration error (bad CLI args, no/duplicate rule IDs in the catalog)
-//
-// Zero dependencies: Node 24 built-ins only.
+// review-gate.mjs · fail-closed gate: validates the LAST <<<KIRO_REVIEW_JSON block against the
+// rule catalog (.kiro/steering/*.md), recomputes the verdict, writes review.json + comment.md.
+// The comment is rendered only from validated JSON. The walkthrough never affects the verdict.
+// Exit: 0 COMMENT/REQUEST_CHANGES · 1 BLOCK · 2 no valid evidence · 3 config error.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -70,12 +49,10 @@ const CONTROL = /[\x00-\x1F\x7F]/;
 
 export class ConfigError extends Error {}
 
-/** Removes ANSI escape sequences and carriage returns. */
 export function stripAnsi(text) {
   return String(text).replace(/\x1B\[[0-9;?]*[ -\/]*[@-~]/g, "").replace(/\r/g, "");
 }
 
-/** Returns the inner text of the LAST marker-delimited block, or null. */
 export function extractLastBlock(text) {
   const lines = String(text).split("\n");
   let start = -1;
@@ -98,7 +75,6 @@ export function extractLastBlock(text) {
   return inner.join("\n");
 }
 
-/** Parses rule IDs and severities from the table rows of every steering file. */
 export function loadCatalog(steeringDir) {
   let files;
   try {
@@ -130,7 +106,6 @@ const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArr
 const nonEmpty = (v) => typeof v === "string" && v.trim() !== "";
 const isRepoPath = (f) => nonEmpty(f) && !f.startsWith("/") && !f.split(/[\\/]/).includes("..") && !/[\s`]/.test(f);
 
-/** Validates the reviewer object. Returns { errors, warnings }. */
 export function validateReview(obj, catalog, { computedRiskTier } = {}) {
   const errors = [];
   const warnings = [];
@@ -216,14 +191,7 @@ export function validateReview(obj, catalog, { computedRiskTier } = {}) {
   return { errors, warnings };
 }
 
-/**
- * Sanitizes a Mermaid diagram. Returns { diagram } or { reason } (a fixed, gate-authored string).
- * Allowlist approach: the header must be a flowchart/graph line, and every body line may only use
- * DIAGRAM_LINE characters. That excludes "<", backticks (so the ```mermaid fence cannot be closed),
- * "%" (so no %%{init}), "&", ";", "#" and control chars. ">" is allowed only right after "-" or "="
- * (arrows such as -->, -.->, ==>). A keyword/substring denylist (click, style, links, ...) is defense
- * in depth. The node count over-approximates (edge text counts as nodes), which fails safe.
- */
+// Char allowlist: no "<", backticks, "%" (fence breakout, %%{init}); ">" only in arrows. Denylist is extra.
 export function sanitizeDiagram(src) {
   if (typeof src !== "string") return { reason: "diagram must be a string" };
   const text = stripAnsi(src.replace(/\r\n?/g, "\n")).replace(/\t/g, "  ");
@@ -251,10 +219,7 @@ export function sanitizeDiagram(src) {
   return { diagram: lines.join("\n") };
 }
 
-/**
- * Sanitizes the optional walkthrough. Returns { walkthrough, dropped }: absent/null → both null;
- * any violation drops the whole walkthrough with a fixed reason. Never affects validity or verdict.
- */
+// Any violation drops the whole walkthrough with a fixed reason.
 export function sanitizeWalkthrough(raw) {
   const drop = (reason) => ({ walkthrough: null, dropped: reason });
   if (raw === undefined || raw === null) return { walkthrough: null, dropped: null };
@@ -285,7 +250,6 @@ export function sanitizeWalkthrough(raw) {
 const sha256 = (data) => crypto.createHash("sha256").update(data).digest("hex");
 const rel = (p) => path.relative(process.cwd(), p).split(path.sep).join("/");
 
-/** Hashes the steering files (the rules used) and the review prompt. */
 export function hashRules(steeringDir, promptFile) {
   const rules_files = [];
   const all = crypto.createHash("sha256");
@@ -302,7 +266,6 @@ export function hashRules(steeringDir, promptFile) {
   return { rules_sha256: files.length ? all.digest("hex") : null, rules_files, prompt_sha256 };
 }
 
-/** Makes a model-provided string safe for one markdown table cell. */
 export function cell(value, max = 400) {
   let s = String(value ?? "").replace(/\s+/g, " ").trim();
   if (s.length > max) s = s.slice(0, max - 1) + "…";
@@ -316,7 +279,6 @@ const BADGES = {
   UNKNOWN: "⚪ UNKNOWN · no valid evidence",
 };
 
-/** Renders the PR comment from validated data only. */
 export function renderComment({ status, review, errors = [], warnings = [], meta = {}, walkthrough = null, walkthroughDropped = null }) {
   const out = ["<!-- kiro-review -->", `## 🤖 Kiro review · ${BADGES[status] ?? BADGES.UNKNOWN}`, ""];
   if (meta.reviewerConfigChanged) {
@@ -378,7 +340,6 @@ export function renderComment({ status, review, errors = [], warnings = [], meta
   return text;
 }
 
-/** Runs the gate and writes review.json + comment.md. */
 export function runGate(opts) {
   const o = {
     input: ".kiro-review/review.md",
@@ -473,7 +434,6 @@ export function runGate(opts) {
   return { exitCode, status, report, comment };
 }
 
-/** CLI wrapper. */
 export function main(argv = process.argv.slice(2)) {
   let values;
   try {
