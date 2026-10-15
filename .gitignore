@@ -5,3 +5,5 @@ node_modules/
 *.log
 .DS_Store
 .agents/
+# Internal notes (not published)
+docs/DEMO-GUIDE.es.md
