@@ -68,8 +68,8 @@ flowchart LR
 | `scripts/eval-reviewer.mjs` | Scores a reviewer output against a golden set: recall, precision, verdict |
 | `test/eval-reviewer.test.js` | Unit tests for the scorer and the golden-set drift guard |
 | `demo/hidden-risk/` | Files for the demo PR, including weakened tests in `demo/hidden-risk/test/` (tests stay green) |
-| `scripts/open-demo-pr.sh` | Opens the demo PR |
-| `scripts/reset-demo.sh` | Closes it so you can run the demo again |
+| `scripts/open-demo-pr.sh` | Opens the demo PR (pushes a branch and creates a real PR) |
+| `scripts/reset-demo.sh` | Closes the PR, deletes the branch and prunes stale refs so you can run it again |
 
 ## Setup
 
@@ -78,11 +78,13 @@ flowchart LR
 3. **Add the secret**: *Settings → Secrets and variables → Actions → New repository secret*
    - Name: `KIRO_API_KEY`
    - Value: your key
-4. **Protect `master`**: *Settings → Branches → Add rule*
-   - Require a pull request before merging, with 1 approval.
-   - Require review from Code Owners.
-   - Require status checks: `CI / test`, `Kiro AI review / Kiro review (read-only)` and `Kiro AI review / Kiro review · publish & gate`. The final gate lives in the publish job, so publish **must** be required.
-5. **Edit `.github/CODEOWNERS`** with your users or teams.
+4. **Allow the actions**: *Settings → Actions → General*. Allow `actions/*` and `kirodotdev-labs/kiro-action`. "Read repository contents" is enough for the default token: each job declares its own permissions.
+5. **Protect `master`**: *Settings → Branches → Add rule*
+   - Require a pull request before merging, with 1 approval, review from Code Owners, and dismiss stale approvals.
+   - Require status checks: `test`, `Kiro review (read-only)` and `Kiro review · publish & gate`. The final gate lives in the publish job, so publish **must** be required.
+   - Branch protection is only enforced on public repos or on paid plans. On a free private repo the rules are saved but not applied.
+   - If you are the only CODEOWNER, leave "Do not allow bypassing" off: GitHub does not let you approve your own PRs.
+6. **Edit `.github/CODEOWNERS`** with your users or teams.
 
 ## Run the demo
 
@@ -132,7 +134,7 @@ The publish job always posts the comment before its final gate fails. The gate i
 
 **Two jobs.** `Kiro review (read-only)` runs kiro-action and the gate with `contents: read` only. `Kiro review · publish & gate` downloads the artifact, posts the comment with `pull-requests: write`, and runs the final gate. It does not check out the PR and runs no PR code, so Kiro and the write token never share a job.
 
-**Trade-off: Kiro CLI version.** kiro-action installs the latest stable Kiro CLI on every run (no version input, no checksum). The previous design pinned 2.29.0 with a sha256 check. We accept "latest" to use the official action, and record the version actually used in the Receipts of the comment and in `review.json`. The action itself is pinned by full commit SHA, and Dependabot bumps it.
+**Trade-off: Kiro CLI version.** kiro-action installs the latest stable Kiro CLI on every run through the official installer (`curl | bash`, no version input). The installer checks the package sha256 against the release manifest, but the installer script itself is not pinned. We accept "latest" to use the official action and record the version actually used in the Receipts of the comment and in `review.json`. The action itself is pinned by full commit SHA, and Dependabot bumps it.
 
 **Base-branch rules (rails).** After the diff is collected, the job restores `.kiro/`, `.github/kiro/`, `scripts/review-gate.mjs` and every `AGENTS.md` from the PR's base commit. Files the PR added there are removed. The diff and the app code are still the PR version.
 
@@ -151,14 +153,16 @@ The gate checks that the review is well-formed. The eval checks that it is **rig
 
 > Run the pr-review workflow for this branch against master, run id demo-01
 
-Model availability depends on your account. Validate each `modelId` before you run it. Docs: [kiro.dev/docs/workflows](https://kiro.dev/docs/workflows/).
+The reviewers use `claude-sonnet-5` and `gpt-5.6-luna` (two providers, lower cost), with `effortLevel: medium`. Model availability depends on your account: check it with `kiro-cli chat --list-models`. Docs: [kiro.dev/docs/workflows](https://kiro.dev/docs/workflows/).
+
+This workflow runs locally in Kiro. The GitHub Actions review uses kiro-action's default model (`auto`).
 
 ## Security notes
 
 - The job uses `pull_request`, **not** `pull_request_target`, so PR code never runs with write access.
 - Fork PRs do not receive secrets. Both Kiro jobs are skipped for forks.
-- Two tokens: the `review` job (where Kiro runs) can only read contents. Only the `publish` job can write PR comments, and it never checks out or runs PR code.
-- `kirodotdev-labs/kiro-action` is pinned by full commit SHA. GitHub-owned actions are pinned by version tag.
+- Two tokens: the `review` job (where Kiro runs) has read-only scopes (`contents`, `pull-requests`, `issues`). Only the `publish` job can write PR comments, and it never checks out or runs PR code.
+- `kirodotdev-labs/kiro-action` is pinned by full commit SHA. GitHub-owned actions are pinned by version tag. Runners are pinned to `ubuntu-24.04`.
 - kiro-action adds the PR title, description and recent comments to the prompt, so anyone who can comment controls part of it. The review prompt treats them as untrusted data, and an enforced step backs that up: if any review file contains the `KIRO_API_KEY` value, the output is discarded and the check is red (exit 4). The key is read from a file descriptor, never echoed. The presence check only sees a boolean.
 - kiro-action restores `~/.local/bin` from a cache and prepends it to `PATH`. Steps after Kiro drop that directory from `PATH` and run `node` by absolute path (captured before the action). The remaining control for cache poisoning is CODEOWNERS + branch protection on the workflow file.
 - `.kiro-review/` is reset after checkout, so files a PR commits there are never published. The artifact uses `include-hidden-files: true` because the folder is hidden.
@@ -183,6 +187,16 @@ Model availability depends on your account. Validate each `modelId` before you r
 - Workflows: https://kiro.dev/docs/workflows/ · Examples: https://kiro.dev/docs/workflows/patterns/
 - Steering: https://kiro.dev/docs/steering/
 - Permissions: https://kiro.dev/docs/permissions/
+
+## About the author
+
+**Rossana Suarez (Roxs)** · speaker of COM331 at AWS re:Invent.
+
+- Web: [roxs.dev](https://roxs.dev)
+- LinkedIn: [linkedin.com/in/roxsross](https://linkedin.com/in/roxsross)
+- GitHub: [github.com/roxsross](https://github.com/roxsross)
+- X / Twitter: [@roxsross](https://twitter.com/roxsross)
+- YouTube: [@roxsross](https://youtube.com/@295devops)
 
 ## License
 

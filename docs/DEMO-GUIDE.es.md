@@ -6,7 +6,7 @@ Duración objetivo del video: **~3 minutos**. Se graba sin audio y se narra en v
 
 1. Repo creado en GitHub con este código en `master`.
 2. Secret `KIRO_API_KEY` cargado (ver README → Setup).
-3. Branch protection en `master` con los checks `CI / test`, `Kiro AI review / Kiro review (read-only)` y `Kiro AI review / Kiro review · publish & gate`. El gate final vive en el job publish: si no lo requerís, un BLOCK no frena el merge.
+3. Branch protection en `master` con los checks `test`, `Kiro review (read-only)` y `Kiro review · publish & gate` (repo público o plan pago, si no la regla no se aplica). El gate final vive en el job publish: si no lo requerís, un BLOCK no frena el merge.
 4. Una corrida de prueba completa: `./scripts/open-demo-pr.sh`, esperar el comentario, revisar que aparezcan los hallazgos, y `./scripts/reset-demo.sh`.
 5. Navegador limpio: zoom al 125%, modo oscuro, sin pestañas extra, sin notificaciones.
 
