@@ -137,7 +137,7 @@ jobs:
 
       - name: Run Kiro (kiro-action, read-only)
         id: kiro
-        uses: kirodotdev-labs/kiro-action@3eba5e094a3d817d93eaba8f739db16d2135e6b5 # v0.2.1
+        uses: kirodotdev-labs/kiro-action@d6930bcef2935d2ab9062d4e061aaf788d9ae59b # v0.3.0
         timeout-minutes: 10
         with:
           kiro_api_key: ${{ secrets.KIRO_API_KEY }}
